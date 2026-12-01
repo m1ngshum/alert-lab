@@ -69,7 +69,7 @@ jobs:
             node-build-${{ matrix.architecture }}.json
             runtime-libraries-${{ matrix.architecture }}.json
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 35
   publish:
     needs: verify-images
     environment: release
@@ -85,6 +85,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: verified-image-*
+          path: verified-images
+          merge-multiple: true
+      - name: Require both native archives and their evidence
+        run: python3 scripts/check-release-artifacts.py verified-images
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: {node-version: '26.13.0', package-manager-cache: false}
       - run: npm install --global npm@12.2.2
@@ -94,11 +101,6 @@ jobs:
       - run: echo "$PWD/.tools" >> "$GITHUB_PATH"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: verified-image-*
-          path: verified-images
-          merge-multiple: true
       - name: Verify, load and rescan exact native images before export
         env:
           GH_TOKEN: ${{ github.token }}
