@@ -93,7 +93,7 @@ jobs:
       - name: Require both native archives and their evidence
         run: python3 scripts/check-release-artifacts.py verified-images
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with: {node-version: '26.13.0', package-manager-cache: false}
+        with: {node-version: '26.13.1', package-manager-cache: false}
       - run: npm install --global npm@12.2.2
       - run: npm ci
       - run: npm test
@@ -182,7 +182,7 @@ jobs:
             assert receipt==json.loads(Path('release/node-build-'+architecture+'.json').read_text()),'Published Node receipt differs from reviewed artifact'
           PYTHON
           trivy fs --format cyclonedx --output release/chart-sbom.cdx.json charts/alert-lab
-          printf 'Image: `ghcr.io/m1ngshum/alert-lab@%s`\n\nChart: `oci://ghcr.io/m1ngshum/charts/alert-lab`, version `0.1.5`.\n\nThe builder image now uses node:26.13.1-trixie-slim (#27). The shipped Node executable remains the custom checksum-pinned Node 26.13.0 build with the bundled-zlib backport. CI aligns the CodeQL Action init and analyze pins at v4.39.4 (#35).\n\nSee OPERATIONS.md for the upgrade procedure.\n\nSingle-replica shadow service; keep existing paging active.\n' "$IMAGE_DIGEST" > release/NOTES.md
+          printf 'Image: `ghcr.io/m1ngshum/alert-lab@%s`\n\nChart: `oci://ghcr.io/m1ngshum/charts/alert-lab`, version `0.1.5`.\n\nThe builder uses node:26.13.1-trixie-slim (#27). The shipped Node executable uses the checksum-pinned Node 26.13.1 security release and retains the bundled-zlib backport. CI pins CodeQL init and analyze to v4.39.5.\n\nSee OPERATIONS.md for the upgrade procedure.\n\nSingle-replica shadow service; keep existing paging active.\n' "$IMAGE_DIGEST" > release/NOTES.md
       - name: Attest chart provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

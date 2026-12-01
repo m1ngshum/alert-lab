@@ -3,7 +3,7 @@
   publish = "dist"
 
 [build.environment]
-  NODE_VERSION = "26.13.0"
+  NODE_VERSION = "26.13.1"
 
 [[headers]]
   for = "/*"

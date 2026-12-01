@@ -28,7 +28,7 @@ That release removed the two reported **OS-package** findings. Its official Node
 
 ## v0.1.2 bundled-zlib backport
 
-The published container uses a custom `v26.13.0-alertlab-zlib-df84af25` Node build. On 7 November 2026, Node 26.13.0 was still the latest stable upstream release and lacked the fix. We backport the exact three-line pointer reset from upstream zlib commit `df84af25dc1942490e1d1c899a07619152a46148`, the fixing change identified for both CVEs. The source archive, patch, and original/patched `gzwrite.c` are checksum-pinned in `runtime/node-source.json`. HTTPS verification remains enabled. The bundled zlib version string is unchanged; this is an explicit backport, not an upstream zlib version upgrade.
+The v0.1.2 container uses a custom `v26.13.0-alertlab-zlib-df84af25` Node build. On 7 November 2026, Node 26.13.0 was still the latest stable upstream release and lacked the fix. We backport the exact three-line pointer reset from upstream zlib commit `df84af25dc1942490e1d1c899a07619152a46148`, the fixing change identified for both CVEs. The source archive, patch, and original/patched `gzwrite.c` are checksum-pinned in `runtime/node-source.json`. HTTPS verification remains enabled. The bundled zlib version string is unchanged; this is an explicit backport, not an upstream zlib version upgrade.
 
 Native amd64 and arm64 builds must pass a test-only addon that resolves the running Node executable's own gzip symbols and verifies their owner. The official unpatched binary must exhibit the exact stale input pointer and length after both an `EPIPE` and an `EAGAIN` failure. The custom binary must clear the pending length, restore the internal pointer, and safely continue through the subsequent formatted write. The addon is not shipped in the runtime. Its checks do not rely on a clean package scan to infer the embedded-code fix.
 
@@ -85,3 +85,9 @@ All rows below remain disclosed with no fixed trixie package version. Status com
 | [CVE-2026-97399](https://security-tracker.debian.org/tracker/CVE-2026-97399) | LOW | libc6 | Unavailable |
 
 Application reachability for these residual CVEs has not been established or ruled out. The service runs non-root with a read-only root filesystem, no shell or package manager, no Kubernetes permissions, authenticated fixed-path ingestion and operator-owned queries; these boundaries are not substitutes for library fixes. Continue tracking Debian stable updates. The scanner inventory does not prove absence of unrelated or embedded-code vulnerabilities. Existing direct bundled-zlib regressions remain required.
+
+## Node 26.13.1 security maintenance
+
+Checked 1 December 2026. The container source pin uses [Node 26.13.1 LTS](https://nodejs.org/en/blog/release/v26.13.1), which includes upstream security fixes for HTTP, HTTP/2, TLS and other Node components. The verified builder already used 26.13.1. The runtime build uses the upstream archive checksum and applies the existing bundled-zlib backport to the same verified gzip source. Both native builds still require the official binary control and the patched binary regression.
+
+Published image digests retain their original Node builds. Check the image's provenance and Node build receipt for its exact version.

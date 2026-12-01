@@ -14,7 +14,7 @@ Open the [public playground](https://alert-lab.m1ngshum.com), or serve `web/` wi
 
 Choose one of five scenarios, edit evidence, inspect the decision and simulate rechecks. Import JSON to replay ordered evidence snapshots separately from the sliders. Export current evidence or download JSON/Markdown results. The public demo uses synthetic evidence and makes no connection to a deployed runtime. Netlify publishes only `dist/`, built from `web/` with `node scripts/build-demo.mjs`; the authenticated local lab stays inside its isolated VM. Cloudflare manages the demo subdomain DNS.
 
-With Node 26.13.0:
+With Node 26.13.1:
 
 ```sh
 node bin/replay.mjs web/examples.json

@@ -8,7 +8,7 @@ Tool/action updates must update immutable pins and checksums. Avoid adding depen
 
 ## Validate the surface you change
 
-Use the pinned Node 26.13.0 and npm 12.2.2 toolchain (the root package supports Node `>=26.13.0 <27`). Root `npm test` covers the internal service, replay and playground/dogfood tests. Run relevant chart assertions and durability/integration checks for container changes.
+Use the pinned Node 26.13.1 and npm 12.2.2 toolchain (the root package supports Node `>=26.13.0 <27`). Root `npm test` covers the internal service, replay and playground/dogfood tests. Run relevant chart assertions and durability/integration checks for container changes.
 
 For the separate public MCP package, run from `mcp/`:
 
