@@ -14,7 +14,7 @@ pod="$(kubectl -n alert-lab get pod -l app.kubernetes.io/instance=alert-lab -o j
 (umask 077; set -C; kubectl -n alert-lab exec "$pod" -- node -e 'require("node:stream/promises").pipeline(require("node:fs").createReadStream("/data/backup.db"),process.stdout).catch(()=>{process.exitCode=1})' > ./backup.db)
 ```
 
-Store the backup securely off the PVC and remove the on-volume copy after verifying it. Never copy only the live `.db` file while SQLite WAL writes are active. The backup command refuses an existing destination and creates a mode-0600 backup. Periodic backups are the deployer's responsibility.
+Store the backup securely off the PVC and remove the on-volume copy after verifying it. Never copy only the live `.db` file while SQLite WAL writes are active. The command publishes the completed mode-0600 snapshot with a hard link on the destination filesystem and refuses to replace an existing file. If the process is killed, a private `.alert-lab-backup-*` staging directory may remain beside the destination. Remove it after confirming its backup process has stopped. Periodic backups are the deployer's responsibility.
 
 ## Restore
 
