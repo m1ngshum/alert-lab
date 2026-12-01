@@ -222,6 +222,48 @@ test('Prometheus freshness and explicit decoding; errors remain unknown',async()
     r=await collect({...config.prometheus,queries:{cpu:queries.cpu}},null,0,{fetchImpl:invalid,now:1000000});assert.deepEqual(r.errors,['cpu']);
   }
 });
+test('malformed Prometheus responses leave the affected measurement unknown',async()=>{
+ const queries={rate:{query:'rate',freshnessQuery:'age',maxAgeSeconds:120}};
+ const scalar=value=>({status:'success',data:{resultType:'scalar',result:[1000,value]}});
+ const vector=result=>({status:'success',data:{resultType:'vector',result}});
+ const sample={metric:{},value:[1000,'0']};
+ const result=async payload=>collect({...config.prometheus,queries},null,0,{
+  now:1000000,
+  fetchImpl:async url=>Response.json(url.searchParams.get('query')==='age'?scalar('0'):payload)
+ });
+ for(const [name,payload] of [
+  ['hex',scalar('0x0')],['binary',scalar('0b0')],['whitespace',scalar(' 0 ')],
+  ['overflow',scalar('1e999')],
+  ['malformed vector',vector({length:1,0:sample})],
+  ['histogram',vector([{metric:{},histogram:[1000,{count:'1',sum:'1',buckets:[]}]}])],
+  ['mixed sample',vector([{...sample,histogram:[1000,{count:'1',sum:'1',buckets:[]}]}])],
+  ['wrong annotation shape',{...scalar('0'),warnings:{message:'partial'}}],
+  ['query info',{...scalar('0'),infos:['partial']}]
+ ]) {
+  const {evidence,errors}=await result(payload);
+  assert.deepEqual(errors,['rate'],name);
+  assert.equal(evidence.rate,undefined,name);
+  assert.equal(evaluate({...presets[0].data,rate:evidence.rate}).kind,'review',name);
+ }
+ for(const [payload,expected] of [
+  [scalar('0'),0],
+  [vector([{metric:{service:'synthetic'},value:[1000,'1.25e+1']}]),12.5],
+  [{...scalar('2.5'),warnings:[],infos:[]},2.5]
+ ]) {
+  const {evidence,errors}=await result(payload);
+  assert.deepEqual(errors,[]);
+  assert.equal(evidence.rate,expected);
+ }
+ const requested=[];
+ const malformedAge=await collect({...config.prometheus,queries},null,0,{
+  now:1000000,fetchImpl:async url=>{
+   requested.push(url.searchParams.get('query'));
+   return Response.json(scalar('0x0'));
+  }
+ });
+ assert.deepEqual(malformedAge.errors,['rate']);
+ assert.deepEqual(requested,['age']);
+});
 test('worker serializes collection and resumes durable due work',async()=>{
   const store=openStore(':memory:');let release,calls=0;const blocked=new Promise(resolve=>release=resolve);
   store.ingest(normalized(alert()),config.selector,1);

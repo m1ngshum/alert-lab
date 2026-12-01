@@ -1,5 +1,6 @@
 const booleans = new Set(['samples','logs','metrics','journeys']);
 const enums = {rejection:['expected','unexpected','unknown'],downstream:['healthy','strained','outage','unknown'],security:['none','suspicious','confirmed','unknown'],consistency:['consistent','conflicting']};
+const decimalSample = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 export function queryEndpoint(source) {
   const url = new URL(source.endsWith('/') ? source : source+'/');
   url.pathname = url.pathname.replace(/\/$/,'') + '/api/v1/query';
@@ -19,11 +20,20 @@ export async function collect(config, token, rechecks, {fetchImpl=fetch, now=Dat
     try { for (;;) {const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>65536)throw new Error('response too large');chunks.push(value);} }
     finally {await reader.cancel().catch(()=>{});reader.releaseLock();}
     const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    if (body.status !== 'success' || body.warnings?.length || body.infos?.length) throw new Error('query incomplete');
+    if (body?.status !== 'success' || [body.warnings,body.infos].some(value =>
+      value!==undefined && (!Array.isArray(value) || value.length>0))) throw new Error('query incomplete');
     const result=body.data?.result;
-    const sample=body.data?.resultType==='scalar' ? result : body.data?.resultType==='vector' && result?.length===1 ? result[0].value : null;
-    if (!Array.isArray(sample) || sample.length!==2 || typeof sample[0]!=='number' || typeof sample[1]!=='string' || !sample[1].trim() || !Number.isFinite(sample[0]) || !Number.isFinite(Number(sample[1])) || Math.abs(now/1000-sample[0])>30) throw new Error('invalid query result');
-    return Number(sample[1]);
+    let sample;
+    if (body.data?.resultType==='scalar') sample=result;
+    if (body.data?.resultType==='vector' && Array.isArray(result) && result.length===1 &&
+      result[0]?.histogram===undefined) sample=result[0]?.value;
+    if (!Array.isArray(sample) || sample.length!==2) throw new Error('invalid query result');
+    const [timestamp,value]=sample;
+    if (!Number.isFinite(timestamp) || Math.abs(now/1000-timestamp)>30 ||
+      typeof value!=='string' || !decimalSample.test(value)) throw new Error('invalid query result');
+    const number=Number(value);
+    if (!Number.isFinite(number)) throw new Error('invalid query result');
+    return number;
   }
   // Sequential bounded requests avoid a webhook turning into unbounded fan-out.
   for (const [field,mapping] of Object.entries(config.queries)) {
