@@ -6,10 +6,29 @@ export async function reserveRelease(env,fetchImpl=fetch) {
   const repo=env.GITHUB_REPOSITORY;
   const headers={Authorization:`Bearer ${env.GH_TOKEN}`,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};
   async function request(url,options={}) {return fetchImpl(url,{...options,redirect:'error',signal:AbortSignal.timeout(15000)});}
-  const checks=await request(`https://api.github.com/repos/${repo}/commits/${env.GITHUB_SHA}/check-runs?per_page=100`,{headers});
-  if(!checks.ok)throw new Error('Cannot verify CI.');
-  const runs=(await checks.json()).check_runs;
-  for(const name of ['verify','codeql'])if(!runs?.some(c=>c.name===name&&c.head_sha===env.GITHUB_SHA&&c.app?.slug==='github-actions'&&c.status==='completed'&&c.conclusion==='success'))throw new Error(`Missing successful ${name} for this commit.`);
+  const actions=`https://api.github.com/repos/${repo}/actions`;
+  const filters=new URLSearchParams({event:'push',branch:'main',head_sha:env.GITHUB_SHA,per_page:'1'});
+  const workflow=await request(`${actions}/workflows/ci.yml/runs?${filters}`,{headers});
+  if(!workflow.ok)throw new Error('Cannot read main CI workflow runs.');
+  const run=(await workflow.json()).workflow_runs?.[0];
+  if(!run||run.path!=='.github/workflows/ci.yml'||run.event!=='push'||run.head_branch!=='main'||
+    run.head_sha!==env.GITHUB_SHA||run.head_repository?.full_name!==repo||run.repository?.full_name!==repo||
+    run.status!=='completed'||run.conclusion!=='success'||!Number.isSafeInteger(run.id)||run.id<1||
+    !Number.isSafeInteger(run.run_attempt)||run.run_attempt<1) {
+    throw new Error('Missing successful main push CI workflow for this commit.');
+  }
+  const checks=await request(`${actions}/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`,{headers});
+  if(!checks.ok)throw new Error('Cannot read jobs for the successful main CI attempt.');
+  const jobs=(await checks.json()).jobs;
+  if(!Array.isArray(jobs))throw new Error('Missing jobs for the successful main CI attempt.');
+  for(const name of ['verify','codeql']) {
+    const matching=jobs.filter(job=>job.name===name);
+    const [job]=matching;
+    if(matching.length!==1||job.run_id!==run.id||job.run_attempt!==run.run_attempt||
+      job.head_sha!==env.GITHUB_SHA||job.status!=='completed'||job.conclusion!=='success') {
+      throw new Error(`Missing successful ${name} in main CI run ${run.id}, attempt ${run.run_attempt}.`);
+    }
+  }
   for(const path of ['releases/tags/v0.1.5','git/ref/tags/v0.1.5']) {
     const response=await request(`https://api.github.com/repos/${repo}/${path}`,{headers});
     if(response.status!==404)throw new Error('Version already exists or its absence cannot be verified.');
