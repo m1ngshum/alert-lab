@@ -92,7 +92,7 @@ One deployment has one exact-match alert-label selector and one fixed Prometheus
 }
 ```
 
-Query results must be one finite scalar or one instant-vector sample, with no warnings/partial-data notices. `freshnessQuery` returns **source data age in seconds**. Account for original samples when using aggregations/recording rules; their evaluation timestamp alone does not establish freshness. Negative age, old data, ambiguity, failure or missing mappings remain unknown and require review. Requests have individual timeouts, a total collection budget and response-size limits; redirects are rejected and TLS validation stays enabled.
+Query results must contain one finite scalar or one instant-vector float sample with a decimal value. Histograms and responses with warnings or info annotations are rejected. `freshnessQuery` returns **source data age in seconds**. Account for original samples when using aggregations/recording rules; their evaluation timestamp alone does not establish freshness. Negative age, old data, ambiguity, failure or missing mappings remain unknown and require review. Requests have individual timeouts, a total collection budget and response-size limits; redirects are rejected and TLS validation stays enabled.
 
 Numeric fields: `rate`, `success`, `cpu`, `memory` are percentages (0–100); `latency` is p95 milliseconds (0–10,000). Boolean fields: `logs`, `samples`, `metrics`, `journeys` accept 0/1. Categorical fields require an explicit `values` map, such as `{"0":"unknown","1":"suspicious","2":"confirmed"}` for `security`. Supported categories are visible in the playground. `consistency` is `consistent` or `conflicting`. The service supplies the recheck count and policy-only classifier gate internally; no inference occurs.
 
