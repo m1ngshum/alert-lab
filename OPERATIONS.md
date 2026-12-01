@@ -50,6 +50,8 @@ Use the versioned image digest in the GitHub release. Native build jobs attest t
 
 ## Failed release recovery
 
+Before reserving a version, the publishing job requires a successful `CI` run triggered by a push to `main` for the release commit. The same attempt must contain successful `verify` and `codeql` jobs. If a partial CI rerun omits either job, rerun the full CI workflow before preparing a release.
+
 The release workflow verifies that the GitHub release/tag and both registry versions are absent, then reserves a draft release before registry writes. A rerun fails closed if any artifact or reservation exists. Do not delete the reservation and rerun after a partial publish: verify the existing digests and attestations, complete that same release manually, or choose a new version through a reviewed change. The workflow never intentionally overwrites a released version.
 
 The publishing job waits at the `release` environment after both native image archives have been built, checked and attested. This repository configures that environment with the maintainer as required reviewer and protected branches only. Before approval, verify and inspect the artifacts from that exact run and obtain Astra's follow-up review, recording archive and Node binary hashes. The solo maintainer can approve their own manually invoked run; no external reviewer is required. The publishing job then independently verifies archive provenance and repeats image checks/scans before registry writes.

@@ -78,7 +78,7 @@ jobs:
     timeout-minutes: 180
     permissions:
       contents: write
-      checks: read
+      actions: read
       packages: write
       id-token: write
       attestations: write
