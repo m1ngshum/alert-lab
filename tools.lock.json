@@ -1,5 +1,5 @@
 {
-  "node": "26.13.0",
+  "node": "26.13.1",
   "actions": {
     "actions/checkout": {
       "version": "v7.0.1",
@@ -10,8 +10,8 @@
       "sha": "949feb2413d6458794dcd2491c4babbbce0c15c1"
     },
     "github/codeql-action": {
-      "version": "v4.39.3",
-      "sha": "33d7b85da1a04171e211befe2c739303b9a4c066"
+      "version": "v4.39.5",
+      "sha": "915412ff23e8b7659517e607487dbeae018f2934"
     },
     "docker/setup-qemu-action": {
       "version": "v4.4.0",
