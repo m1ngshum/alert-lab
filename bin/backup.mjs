@@ -14,7 +14,13 @@ try{
   const temporary=join(staging,'snapshot.db');
   await writeFile(temporary,'',{flag:'wx',mode:0o600});
   const db=new Database(source,{readonly:true,fileMustExist:true});
-  try{await db.backup(temporary);}finally{db.close();}
+  try {
+    // SQLite can open a temporary URI even with fileMustExist set.
+    if (!db.pragma('database_list').find(row=>row.name==='main')?.file) {
+      throw new Error('Backup source must be an on-disk SQLite database.');
+    }
+    await db.backup(temporary);
+  } finally {db.close();}
   await chmod(temporary,0o600);
   // Publish the complete snapshot without replacing a concurrent backup.
   await link(temporary,destination);
