@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import {createHash} from 'node:crypto';
 import {closeSync,openSync} from 'node:fs';
+import {DatabasePathError} from './config.mjs';
 import {evaluate} from '../web/policy.js';
 
 const labelsToKeep = ['alertname','service','namespace','severity'];
@@ -38,12 +39,18 @@ export function validateWebhook(body) {
 export function openStore(path) {
   const filename=path.trim();
   const persistent=filename!=='' && filename!==':memory:';
-  if (persistent) {
+  const uri=process.env.SQLITE_USE_URI==='1' && filename.startsWith('file:');
+  if (persistent && !uri) {
     // A default ACL can override umask. SQLite uses the database mode for new WAL and shm files.
     try {closeSync(openSync(filename,'wx',0o600));}
     catch (error) {if (error.code!=='EEXIST') throw error;}
   }
   const db=new Database(filename,{fileMustExist:persistent});
+  // Let SQLite resolve URI paths and options. Temporary main databases have no filename.
+  if (uri && !db.pragma('database_list').find(row=>row.name==='main')?.file) {
+    db.close();
+    throw new DatabasePathError();
+  }
   db.pragma('journal_mode = WAL');db.pragma('synchronous = FULL');db.pragma('foreign_keys = ON');db.pragma('busy_timeout = 5000');
   const schema = db.pragma('user_version',{simple:true});
   if (schema>databaseVersion) {db.close();throw new Error('Unsupported database version.');}

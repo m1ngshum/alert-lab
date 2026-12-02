@@ -4,7 +4,9 @@ import {queryEndpoint} from './prometheus.mjs';
 
 export const fields = ['rate','success','latency','cpu','memory','rejection','downstream','security','consistency','samples','logs','metrics','journeys'];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-export class DatabasePathError extends Error {}
+export class DatabasePathError extends Error {
+  constructor() {super('DB_PATH must be a filesystem path to a persistent SQLite database.');}
+}
 export function validateConfig(config) {
   if (!object(config) || !object(config.selector) || !Object.keys(config.selector).length || !Object.entries(config.selector).every(([k,v]) => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k) && typeof v === 'string' && v.length <= 200)) throw new Error('A nonempty exact-match label selector is required.');
   if (!object(config.prometheus) || !object(config.prometheus.queries)) throw new Error('Prometheus URL and query mappings are required.');
@@ -26,9 +28,7 @@ export function loadConfig(env = process.env) {
   const port = Number(env.PORT ?? 8080);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT.');
   const dbPath = (env.DB_PATH ?? '/data/alert-lab.db').trim();
-  if (!dbPath || dbPath === ':memory:' || (env.SQLITE_USE_URI === '1' && dbPath.startsWith('file:'))) {
-    throw new DatabasePathError('DB_PATH must be a filesystem path to a persistent SQLite database.');
-  }
+  if (!dbPath || dbPath === ':memory:') throw new DatabasePathError();
   return {config,token,prometheusToken,port,dbPath};
 }
 
