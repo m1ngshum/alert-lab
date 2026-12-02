@@ -2,12 +2,12 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {EvidenceConfigurationError,openStore,validateWebhook} from '../server/store.mjs';
 import {collect} from '../server/prometheus.mjs';
-import {evidenceConfigurationId,validateConfig} from '../server/config.mjs';
+import {evidenceConfigurationId,loadConfig,validateConfig} from '../server/config.mjs';
 import {makeServer} from '../server/http.mjs';
 import {startWorker} from '../server/worker.mjs';
 import {presets,evaluate} from '../web/policy.js';
@@ -46,6 +46,25 @@ test('config rejects arbitrary destinations and malformed mappings',()=>{
   for(const url of ['file:///etc/passwd','https://user:pass@example.com','http://example.com/?query=bad'])assert.throws(()=>validateConfig({...config,prometheus:{url,queries:{}}}));
   assert.throws(()=>validateConfig({...config,selector:{}}));
   assert.throws(()=>validateConfig({...config,prometheus:{...config.prometheus,queries:{cpu:{query:'vector(1)'}}}}));
+});
+test('configured Prometheus credentials cannot silently become anonymous',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'alert-lab-config-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const env={CONFIG_PATH:join(dir,'config.json'),SERVICE_TOKEN_FILE:join(dir,'service-token')};
+  writeFileSync(env.CONFIG_PATH,JSON.stringify(config));
+  writeFileSync(env.SERVICE_TOKEN_FILE,'synthetic-service-token-'.repeat(2));
+  assert.equal(loadConfig(env).prometheusToken,null);
+
+  const path=join(dir,'prometheus-token');
+  const configured={...env,PROMETHEUS_TOKEN_FILE:path};
+  for (const contents of ['', ' \t\r\n']) {
+    writeFileSync(path,contents);
+    assert.throws(()=>loadConfig(configured),/nonempty Prometheus token/);
+  }
+  assert.throws(()=>loadConfig({...env,PROMETHEUS_TOKEN_FILE:''}),/nonempty Prometheus token/);
+
+  writeFileSync(path,'synthetic-prometheus-token\n');
+  assert.equal(loadConfig(configured).prometheusToken,'synthetic-prometheus-token');
 });
 test('validate whole webhook, reject truncation and malformed identities',()=>{
   for(const b of [null,batch(),{...batch(alert()),truncatedAlerts:1},batch(alert(),{...alert(),fingerprint:'bad'}),batch({...alert(),labels:null})])assert.throws(()=>validateWebhook(b));
