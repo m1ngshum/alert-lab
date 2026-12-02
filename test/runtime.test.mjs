@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {createServer} from 'node:http';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -206,8 +207,8 @@ test('mixed batches free capacity before admitting firing episodes',()=>{
 });
 test('Prometheus freshness and explicit decoding; errors remain unknown',async()=>{
   const queries={};for(const [key,value]of Object.entries(presets[0].data))if(!['rechecks','classifier'].includes(key))queries[key]={query:key,freshnessQuery:'age',maxAgeSeconds:120,...(typeof value==='string'?{values:{'1':value}}:{})};
-  const fetchImpl=async(url,options)=>{
-    assert.equal(options.redirect,'error');const query=url.searchParams.get('query');const value=query==='age'?0:presets[0].data[query];
+  const fetchImpl=async(_url,options)=>{
+    assert.equal(options.redirect,'error');const query=options.body.get('query');const value=query==='age'?0:presets[0].data[query];
     return Response.json({status:'success',data:{resultType:'vector',result:[{metric:{},value:[1000,String(typeof value==='number'?value:1)]}]}});
   };
   let r=await collect({...config.prometheus,queries},null,0,{fetchImpl,now:1000000});assert.equal(r.errors.length,0);assert.equal(evaluate(r.evidence).kind,'observe');
@@ -229,7 +230,7 @@ test('malformed Prometheus responses leave the affected measurement unknown',asy
  const sample={metric:{},value:[1000,'0']};
  const result=async payload=>collect({...config.prometheus,queries},null,0,{
   now:1000000,
-  fetchImpl:async url=>Response.json(url.searchParams.get('query')==='age'?scalar('0'):payload)
+  fetchImpl:async (_url,{body})=>Response.json(body.get('query')==='age'?scalar('0'):payload)
  });
  for(const [name,payload] of [
   ['hex',scalar('0x0')],['binary',scalar('0b0')],['whitespace',scalar(' 0 ')],
@@ -256,13 +257,47 @@ test('malformed Prometheus responses leave the affected measurement unknown',asy
  }
  const requested=[];
  const malformedAge=await collect({...config.prometheus,queries},null,0,{
-  now:1000000,fetchImpl:async url=>{
-   requested.push(url.searchParams.get('query'));
+  now:1000000,fetchImpl:async (_url,{body})=>{
+   requested.push(body.get('query'));
    return Response.json(scalar('0x0'));
   }
  });
  assert.deepEqual(malformedAge.errors,['rate']);
  assert.deepEqual(requested,['age']);
+});
+test('Prometheus queries fit a bounded request line and preserve the complete form',async()=>{
+  const query=`example_rate{service="${'合'.repeat(1000)}"}`;
+  const freshnessQuery='vector(0)';
+  const token='synthetic-prometheus-token';
+  const requests=[];
+  const server=createServer({maxHeaderSize:8192},(req,res)=>{
+    req.setEncoding('utf8');
+    let body='';
+    req.on('data',chunk=>{body+=chunk;});
+    req.on('end',()=>{
+      requests.push({url:req.url,method:req.method,headers:req.headers,form:new URLSearchParams(body)});
+      res.setHeader('Content-Type','application/json');
+      res.end(JSON.stringify({status:'success',data:{resultType:'scalar',result:[1000,requests.length===1?'0':'42']}}));
+    });
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const url=`http://127.0.0.1:${server.address().port}/prometheus`;
+  const validated=validateConfig({...config,prometheus:{url,queries:{rate:{query,freshnessQuery,maxAgeSeconds:120}}}});
+  try {
+    const {evidence,errors}=await collect(validated.prometheus,token,0,{now:1000000});
+    assert.deepEqual(errors,[]);
+    assert.equal(evidence.rate,42);
+    assert.deepEqual(requests.map(request=>Object.fromEntries(request.form)),[
+      {query:freshnessQuery,time:'1000',timeout:'5s'},
+      {query,time:'1000',timeout:'5s'}
+    ]);
+    for (const request of requests) {
+      assert.equal(request.method,'POST');
+      assert.equal(request.url,'/prometheus/api/v1/query');
+      assert.match(request.headers['content-type'],/^application\/x-www-form-urlencoded(?:;|$)/);
+      assert.equal(request.headers.authorization,`Bearer ${token}`);
+    }
+  } finally {await new Promise(resolve=>server.close(resolve));}
 });
 test('discarded Prometheus responses are canceled without reading their bodies',async()=>{
   const queries={rate:{query:'rate',freshnessQuery:'age',maxAgeSeconds:120}};
@@ -278,8 +313,8 @@ test('discarded Prometheus responses are canceled without reading their bodies',
     const requested=[];
     const {evidence,errors}=await collect({...config.prometheus,queries},null,0,{
       now:1000000,
-      fetchImpl:async url=>{
-        requested.push(url.searchParams.get('query'));
+      fetchImpl:async (_url,{body:form})=>{
+        requested.push(form.get('query'));
         return new Response(body,options);
       }
     });
