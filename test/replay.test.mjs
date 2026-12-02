@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {constants,readFileSync,mkdtempSync,writeFileSync,symlinkSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -31,5 +31,33 @@ test('CLI formats and exit codes',()=>{
     const suite=parseSuite(example);suite.cases[0].steps[0].expectedKind='page';writeFileSync(file,JSON.stringify(suite));assert.equal(run(file).status,1);
     writeFileSync(file,'null');assert.equal(run(file).status,2);assert.equal(run(file,'--format','html').status,2);
     writeFileSync(file,' '.repeat(1048577));assert.equal(run(file).status,2);
+  } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
+test('CLI rejects a named pipe without a writer and follows regular-file symlinks',{
+  skip:process.platform==='win32'||constants.O_NONBLOCK===undefined
+},()=>{
+  const dir=mkdtempSync(join(tmpdir(),'alert-replay-'));
+  const run=path=>spawnSync(process.execPath,['bin/replay.mjs',path],{
+    encoding:'utf8',cwd:new URL('..',import.meta.url),timeout:2000
+  });
+  try {
+    const pipe=join(dir,'input.fifo');
+    const created=spawnSync('mkfifo',[pipe],{encoding:'utf8'});
+    assert.ifError(created.error);
+    assert.equal(created.status,0,created.stderr);
+    const rejected=run(pipe);
+    assert.ifError(rejected.error);
+    assert.equal(rejected.status,2,rejected.stderr);
+    assert.match(rejected.stderr,/Input must be a regular file/);
+
+    const file=join(dir,'input.json');
+    const link=join(dir,'linked.json');
+    writeFileSync(file,example);
+    symlinkSync(file,link);
+    const accepted=run(link);
+    assert.ifError(accepted.error);
+    assert.equal(accepted.status,0,accepted.stderr);
+    assert.equal(JSON.parse(accepted.stdout).totals.steps,8);
   } finally {rmSync(dir,{recursive:true,force:true});}
 });
