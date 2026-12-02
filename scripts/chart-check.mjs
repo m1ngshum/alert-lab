@@ -11,6 +11,17 @@ result=run('template','alert-lab','charts/alert-lab',
   '--set','credentials.existingSecret=test-only','--set','prometheusCredentials.existingSecret=prom-test-only');
 assert.equal(result.status,0,result.stderr);
 assert.match(result.stdout,/^        - name: prometheus-auth\n          secret:\n            defaultMode: 288(?: #[^\n]*)?\n            secretName: "prom-test-only"$/m);
+// A valid release name can also be a YAML boolean or null when unquoted.
+for (const name of ['true','null']) {
+  const manifest=run('template',name,'charts/alert-lab','--set','credentials.existingSecret=test-only');
+  assert.equal(manifest.status,0,manifest.stderr);
+  for (const kind of ['ServiceAccount','Service','Deployment']) {
+    assert.match(manifest.stdout,new RegExp(`^kind: ${kind}\\nmetadata:\\n  name: "${name}"$`,'m'));
+  }
+  const instances=manifest.stdout.match(/^ +app\.kubernetes\.io\/instance: .+$/gm)??[];
+  assert.deepEqual(instances.map(line=>line.trim()),Array(3).fill(`app.kubernetes.io/instance: "${name}"`));
+  assert.ok(manifest.stdout.includes(`\n      serviceAccountName: "${name}"\n`));
+}
 for(const value of ['0','2','1.5'])assert.notEqual(run('template','alert-lab','charts/alert-lab','--set','credentials.existingSecret=test-only','--set','replicaCount='+value).status,0);
 assert.notEqual(run('template','alert-lab','charts/alert-lab').status,0);
 console.log('Helm rendering and security assertions passed.');
