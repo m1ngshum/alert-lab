@@ -356,7 +356,14 @@ test('HTTP auth, grouped delivery, pagination, export and storage errors',async(
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base=`http://127.0.0.1:${server.address().port}`;
   const headers={Authorization:`Bearer ${token}`,'Content-Type':'application/json'};
   try{
-    assert.equal((await fetch(base+'/healthz')).status,200);assert.equal((await fetch(base+'/v1/episodes')).status,401);
+    assert.equal((await fetch(base+'/healthz')).status,200);
+    const episodes=base+'/v1/episodes';
+    for (const authorization of [undefined,`Basic ${token}`,`Bearer ${token.toUpperCase()}`,`Bearer\t${token}`]) {
+      const response=await fetch(episodes,{headers:authorization?{Authorization:authorization}:{}});
+      assert.equal(response.status,401);
+      assert.equal(response.headers.get('www-authenticate'),'Bearer realm="alert-lab"');
+    }
+    assert.equal((await fetch(episodes,{headers:{Authorization:`bEaReR  ${token}`}})).status,200);
     assert.equal((await fetch(base+'/v1/webhooks/alertmanager',{method:'POST',headers,body:JSON.stringify(batch(alert(),alert('firing','fedcba9876543210')))})).status,202);
     const response=await fetch(base+'/v1/episodes?limit=1',{headers});const page=await response.json();assert.equal(page.items.length,1);assert.ok(page.nextCursor);
     assert.equal((await (await fetch(base+'/v1/episodes?cursor='+page.nextCursor,{headers})).json()).items.length,1);
