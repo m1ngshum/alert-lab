@@ -9,10 +9,26 @@ Alert Lab is a single-replica shadow service. Keep primary paging unchanged. Mon
 The image includes an online SQLite backup command. Run it within the pod, choosing a new path on the writable PVC:
 
 ```sh
-kubectl -n alert-lab exec deployment/alert-lab -- node bin/backup.mjs /data/backup.db
 pod="$(kubectl -n alert-lab get pod -l app.kubernetes.io/instance=alert-lab -o jsonpath='{.items[0].metadata.name}')"
-(umask 077; set -C; kubectl -n alert-lab exec "$pod" -- node -e 'require("node:stream/promises").pipeline(require("node:fs").createReadStream("/data/backup.db"),process.stdout).catch(()=>{process.exitCode=1})' > ./backup.db)
+kubectl -n alert-lab exec "$pod" -- node bin/backup.mjs /data/backup.db
 ```
+
+After the backup command succeeds, download from the same pod. The local filesystem must support hard links.
+
+```sh
+(
+  umask 077
+  staging=$(mktemp -d ./.alert-lab-download.XXXXXX) || exit 1
+  trap 'rm -f "$staging/backup.db"; rmdir "$staging"' EXIT
+  trap 'exit 1' HUP INT TERM
+  kubectl -n alert-lab exec "$pod" -- node -e 'require("node:stream/promises").pipeline(require("node:fs").createReadStream("/data/backup.db"),process.stdout).catch(()=>{process.exitCode=1})' \
+    > "$staging/backup.db" &&
+    test -s "$staging/backup.db" &&
+    ln "$staging/backup.db" .
+)
+```
+
+This creates `./backup.db` only after a successful, nonempty transfer and preserves any existing destination. If the download process is killed before cleanup, remove its private `.alert-lab-download-*` staging directory after confirming the process has stopped.
 
 Store the backup securely off the PVC and remove the on-volume copy after verifying it. Never copy only the live `.db` file while SQLite WAL writes are active. The command publishes the completed mode-0600 snapshot with a hard link on the destination filesystem and refuses to replace an existing file. If the process is killed, a private `.alert-lab-backup-*` staging directory may remain beside the destination. Remove it after confirming its backup process has stopped. Periodic backups are the deployer's responsibility.
 
