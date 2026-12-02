@@ -346,8 +346,9 @@ test('Prometheus queries fit a bounded request line and preserve the complete fo
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const url=`http://127.0.0.1:${server.address().port}/prometheus`;
-  const validated=validateConfig({...config,prometheus:{url,queries:{rate:{query,freshnessQuery,maxAgeSeconds:120}}}});
   try {
+    const prometheus={url,queries:{rate:{query,freshnessQuery,maxAgeSeconds:120}}};
+    const validated=validateConfig({...config,prometheus:{...prometheus,url:`  ${url}  `}});
     const {evidence,errors}=await collect(validated.prometheus,token,0,{now:1000000});
     assert.deepEqual(errors,[]);
     assert.equal(evidence.rate,42);
@@ -361,6 +362,8 @@ test('Prometheus queries fit a bounded request line and preserve the complete fo
       assert.match(request.headers['content-type'],/^application\/x-www-form-urlencoded(?:;|$)/);
       assert.equal(request.headers.authorization,`Bearer ${token}`);
     }
+    assert.equal(evidenceConfigurationId({config:validated,prometheusToken:token}),
+      evidenceConfigurationId({config:{...config,prometheus},prometheusToken:token}));
   } finally {await new Promise(resolve=>server.close(resolve));}
 });
 test('discarded Prometheus responses are canceled without reading their bodies',async()=>{

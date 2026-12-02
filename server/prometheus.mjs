@@ -2,7 +2,7 @@ const booleans = new Set(['samples','logs','metrics','journeys']);
 const enums = {rejection:['expected','unexpected','unknown'],downstream:['healthy','strained','outage','unknown'],security:['none','suspicious','confirmed','unknown'],consistency:['consistent','conflicting']};
 const decimalSample = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 export function queryEndpoint(source) {
-  const url = new URL(source.endsWith('/') ? source : source+'/');
+  const url = new URL(source);
   url.pathname = url.pathname.replace(/\/$/,'') + '/api/v1/query';
   return url;
 }
