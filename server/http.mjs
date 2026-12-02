@@ -21,7 +21,7 @@ function body(req) {
 }
 export function makeServer({store,config,token,log=()=>{}}) {
   const digest=value=>createHash('sha256').update(value).digest();
-  const expected=digest(`Bearer ${token}`);
+  const expected=digest(token);
   const files={'/':'index.html','/index.html':'index.html','/styles.css':'styles.css','/app.js':'app.js','/policy.js':'policy.js','/replay.js':'replay.js','/replay-ui.js':'replay-ui.js','/examples.json':'examples.json'};
   const server=createServer(async(req,res)=>{
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Cache-Control','no-store');
@@ -36,7 +36,11 @@ export function makeServer({store,config,token,log=()=>{}}) {
         const data=await readFile(new URL('../web/'+file,import.meta.url));
         res.writeHead(200,{'Content-Type':{html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',css:'text/css; charset=utf-8',json:'application/json'}[ext]});return res.end(data);
       }
-      if(!timingSafeEqual(digest(req.headers.authorization??''),expected))return send(401,{error:'Unauthorized'});
+      const credentials=/^Bearer +(\S+)$/i.exec(req.headers.authorization??'');
+      if(!credentials||!timingSafeEqual(digest(credentials[1]),expected)) {
+        res.setHeader('WWW-Authenticate','Bearer realm="alert-lab"');
+        return send(401,{error:'Unauthorized'});
+      }
       if(req.method==='POST'&&url.pathname==='/v1/webhooks/alertmanager') {
         if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']??''))return send(415,{error:'Expected application/json'});
         let alerts;try{alerts=validateWebhook(await body(req));}catch(error){return send(error.status??400,{error:'Invalid or incomplete webhook batch'});}
