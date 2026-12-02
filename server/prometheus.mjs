@@ -12,8 +12,11 @@ export async function collect(config, token, rechecks, {fetchImpl=fetch, now=Dat
   const budget = AbortSignal.timeout(30000);
   async function query(expression) {
     const url = queryEndpoint(config.url);
-    url.searchParams.set('query',expression); url.searchParams.set('time',String(now/1000));url.searchParams.set('timeout','5s');
-    const response = await fetchImpl(url,{headers:token?{Authorization:`Bearer ${token}`}:{},redirect:'error',signal:AbortSignal.any([budget,AbortSignal.timeout(6000)])});
+    const form = new URLSearchParams({query:expression,time:String(now/1000),timeout:'5s'});
+    const response = await fetchImpl(url,{
+      method:'POST',body:form,headers:token?{Authorization:`Bearer ${token}`}:{},
+      redirect:'error',signal:AbortSignal.any([budget,AbortSignal.timeout(6000)])
+    });
     if (!response.body) throw new Error('empty query response');
     const reader=response.body.getReader();let size=0;const chunks=[];
     try {
