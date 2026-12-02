@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import {createHash} from 'node:crypto';
+import {closeSync,openSync} from 'node:fs';
 import {evaluate} from '../web/policy.js';
 
 const labelsToKeep = ['alertname','service','namespace','severity'];
@@ -35,7 +36,14 @@ export function validateWebhook(body) {
 }
 
 export function openStore(path) {
-  const db=new Database(path);
+  const filename=path.trim();
+  const persistent=filename!=='' && filename!==':memory:';
+  if (persistent) {
+    // A default ACL can override umask. SQLite uses the database mode for new WAL and shm files.
+    try {closeSync(openSync(filename,'wx',0o600));}
+    catch (error) {if (error.code!=='EEXIST') throw error;}
+  }
+  const db=new Database(filename,{fileMustExist:persistent});
   db.pragma('journal_mode = WAL');db.pragma('synchronous = FULL');db.pragma('foreign_keys = ON');db.pragma('busy_timeout = 5000');
   const schema = db.pragma('user_version',{simple:true});
   if (schema>databaseVersion) {db.close();throw new Error('Unsupported database version.');}

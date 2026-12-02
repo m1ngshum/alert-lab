@@ -4,7 +4,10 @@ import {makeServer} from './http.mjs';
 import {startWorker} from './worker.mjs';
 const log=event=>console.log(JSON.stringify({...event,time:new Date().toISOString()}));
 try {
-  const settings=loadConfig();const store=openStore(settings.dbPath);
+  const settings=loadConfig();
+  // Keep newly created SQLite files private to the service user.
+  process.umask(0o077);
+  const store=openStore(settings.dbPath);
   try {store.bindEvidenceConfiguration(evidenceConfigurationId(settings));}
   catch(error){store.close();throw error;}
   const server=makeServer({...settings,store,log});
