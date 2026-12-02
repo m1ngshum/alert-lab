@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {constants} from 'node:fs';
 import {open} from 'node:fs/promises';
 import {parseSuite, replay, markdown, maxBytes} from '../web/replay.js';
 
@@ -6,7 +7,8 @@ let file;
 try {
   const args = process.argv.slice(2);
   if (![1,3].includes(args.length) || args[0].startsWith('-') || (args.length === 3 && (args[1] !== '--format' || !['json','markdown'].includes(args[2])))) throw new Error('Usage: node bin/replay.mjs <file> [--format json|markdown]');
-  file = await open(args[0], 'r');
+  // Opening a FIFO can block before the descriptor's file type can be checked.
+  file = await open(args[0], constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   if (!(await file.stat()).isFile()) throw new Error('Input must be a regular file.');
   const buffer = Buffer.alloc(maxBytes + 1);
   let length = 0;
