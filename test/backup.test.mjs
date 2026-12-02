@@ -5,7 +5,7 @@ import {existsSync,mkdtempSync,readdirSync,rmSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import Database from 'better-sqlite3';
 
 const cli=fileURLToPath(new URL('../bin/backup.mjs',import.meta.url));
@@ -37,6 +37,27 @@ test('backup publishes a private snapshot and preserves an existing destination'
     assert.deepEqual(snapshot.prepare('SELECT value FROM evidence').pluck().all(),['synthetic']);
   } finally {snapshot.close();}
   assert.equal(readdirSync(dir).some(name=>name.startsWith('.alert-lab-backup-')),false);
+});
+
+test('backup accepts on-disk SQLite URIs and rejects temporary sources',t=>{
+  const {dir,env,target}=fixture(t);
+  const run=DB_PATH=>spawnSync(process.execPath,[cli,target],{
+    env:{...env,SQLITE_USE_URI:'1',DB_PATH},encoding:'utf8'
+  });
+  for(const uri of ['file:', 'file:%3Amemory%3A', 'file:volatile?mode=memory']) {
+    const backup=run(uri);
+    assert.ifError(backup.error);
+    assert.equal(backup.status,1,`Unexpected backup result for ${uri}: ${backup.stdout}${backup.stderr}`);
+    assert.match(backup.stderr,/Backup source must be an on-disk SQLite database/);
+    assert.equal(existsSync(target),false);
+    assert.equal(readdirSync(dir).some(name=>name.startsWith('.alert-lab-backup-')),false);
+  }
+  const backup=run(`${pathToFileURL(env.DB_PATH).href}?mode=ro`);
+  assert.ifError(backup.error);
+  assert.equal(backup.status,0,backup.stderr);
+  const snapshot=new Database(target,{readonly:true,fileMustExist:true});
+  try {assert.deepEqual(snapshot.prepare('SELECT value FROM evidence').pluck().all(),['synthetic']);}
+  finally {snapshot.close();}
 });
 
 test('interrupting the copy leaves the requested backup path absent',{timeout:10000},async t=>{
