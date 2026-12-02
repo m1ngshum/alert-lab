@@ -21,6 +21,7 @@ export function loadConfig(env = process.env) {
   const token = readFileSync(env.SERVICE_TOKEN_FILE,'utf8').trim();
   if (token.length < 32 || token.length > 512 || /\s/.test(token)) throw new Error('Service token must contain 32–512 non-whitespace characters.');
   const prometheusToken = env.PROMETHEUS_TOKEN_FILE ? readFileSync(env.PROMETHEUS_TOKEN_FILE,'utf8').trim() : null;
+  if (env.PROMETHEUS_TOKEN_FILE !== undefined && !prometheusToken) throw new Error('PROMETHEUS_TOKEN_FILE must point to a file containing a nonempty Prometheus token.');
   const port = Number(env.PORT ?? 8080);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT.');
   return {config,token,prometheusToken,port,dbPath:env.DB_PATH ?? '/data/alert-lab.db'};
