@@ -286,3 +286,24 @@ test('HTTP auth, grouped delivery, pagination, export and storage errors',async(
     assert.equal((await fetch(base+'/v1/webhooks/alertmanager',{method:'POST',headers,body:JSON.stringify(batch(alert('firing','1111111111111111')))})).status,503);
   }finally{await new Promise(resolve=>server.close(resolve));store.close();}
 });
+
+test('HTTP rejects malformed UTF-8 before ingesting any alert in the batch',async()=>{
+  const store=openStore(':memory:');const token='synthetic-test-token-'.repeat(3);const server=makeServer({store,config,token});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const base=`http://127.0.0.1:${server.address().port}`;
+  const headers={Authorization:`Bearer ${token}`,'Content-Type':'application/json'};
+  const post=body=>fetch(base+'/v1/webhooks/alertmanager',{method:'POST',headers,body});
+  const first=alert();
+  const second=alert('firing','fedcba9876543210');
+  second.labels.service='合成資料';
+  const valid=Buffer.from(JSON.stringify(batch(first,second)));
+  const malformed=Buffer.from(valid);
+  malformed[valid.indexOf(second.labels.service)]=0xff;
+  try {
+    assert.equal((await post(malformed)).status,400);
+    assert.deepEqual(store.list(0,100),[]);
+    assert.equal((await post(valid)).status,202);
+    assert.equal(store.list(0,100).length,2);
+    assert.equal(store.detail(normalized(second)[0].id).labels.service,second.labels.service);
+  } finally {await new Promise(resolve=>server.close(resolve));store.close();}
+});

@@ -1,3 +1,4 @@
+import {isUtf8} from 'node:buffer';
 import {createServer} from 'node:http';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
@@ -8,7 +9,13 @@ function body(req) {
   return new Promise((resolve,reject)=>{
     let size=0;const chunks=[];
     req.on('data',chunk=>{size+=chunk.length;if(size>1048576){reject(Object.assign(new Error(),{status:413}));return;}chunks.push(chunk);});
-    req.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));}catch{reject(Object.assign(new Error(),{status:400}));}});
+    req.on('end',()=>{
+      try {
+        const data=Buffer.concat(chunks);
+        if (!isUtf8(data)) throw new Error('Invalid UTF-8');
+        resolve(JSON.parse(data.toString('utf8')));
+      } catch {reject(Object.assign(new Error(),{status:400}));}
+    });
     req.on('error',()=>reject(Object.assign(new Error(),{status:400})));
   });
 }
