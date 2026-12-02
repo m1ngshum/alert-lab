@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
@@ -65,6 +66,36 @@ test('configured Prometheus credentials cannot silently become anonymous',t=>{
 
   writeFileSync(path,'synthetic-prometheus-token\n');
   assert.equal(loadConfig(configured).prometheusToken,'synthetic-prometheus-token');
+});
+test('service refuses temporary SQLite databases before listening',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'alert-lab-db-path-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const settings={CONFIG_PATH:join(dir,'config.json'),SERVICE_TOKEN_FILE:join(dir,'service-token')};
+  writeFileSync(settings.CONFIG_PATH,JSON.stringify(config));
+  writeFileSync(settings.SERVICE_TOKEN_FILE,'synthetic-service-token-'.repeat(2));
+  assert.equal(loadConfig(settings).dbPath,'/data/alert-lab.db');
+  const file=join(dir,'state.db');
+  assert.equal(loadConfig({...settings,DB_PATH:file}).dbPath,file);
+
+  const env={...process.env,...settings,PORT:'8080',SQLITE_USE_URI:'1'};
+  delete env.PROMETHEUS_TOKEN_FILE;
+  const startup=`
+    import {Server} from 'node:http';
+    Server.prototype.listen=()=>{console.log('listened');};
+    await import(process.argv[1]);
+  `;
+  const entry=new URL('../server/main.mjs',import.meta.url).href;
+  for (const DB_PATH of ['', ' \t ', ' :memory: ', 'file:volatile?mode=memory']) {
+    const child=spawnSync(process.execPath,['--input-type=module','--eval',startup,entry],{
+      cwd:dir,env:{...env,DB_PATH},encoding:'utf8',timeout:5000
+    });
+    assert.ifError(child.error);
+    assert.equal(child.status,1,`DB_PATH=${JSON.stringify(DB_PATH)}: ${child.stdout}${child.stderr}`);
+    assert.equal(child.stdout,'');
+    const failure=JSON.parse(child.stderr);
+    assert.equal(failure.event,'startup_failed');
+    assert.match(failure.message,/DB_PATH must be a filesystem path/);
+  }
 });
 test('validate whole webhook, reject truncation and malformed identities',()=>{
   for(const b of [null,batch(),{...batch(alert()),truncatedAlerts:1},batch(alert(),{...alert(),fingerprint:'bad'}),batch({...alert(),labels:null})])assert.throws(()=>validateWebhook(b));

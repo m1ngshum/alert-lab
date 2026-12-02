@@ -4,6 +4,8 @@ This runbook covers the container/Helm deployment only. The anonymous public MCP
 
 Alert Lab is a single-replica shadow service. Keep primary paging unchanged. Monitor pod readiness, `storage_write_failed`/`worker_failed` events, PVC capacity and growing unresolved episodes. Logs contain event names and episode IDs, not tokens, queries or evidence. API evidence and the database can still be sensitive; apply cluster storage encryption and restricted access appropriate to your environment.
 
+The service defaults to `/data/alert-lab.db`. If you set `DB_PATH`, use a regular filesystem path on persistent storage. Blank paths, `:memory:`, and `file:` URIs when SQLite URI handling is enabled fail startup before the service accepts alerts.
+
 ## Backup
 
 The image includes an online SQLite backup command. Run it within the pod, choosing a new path on the writable PVC:
