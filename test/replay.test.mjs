@@ -31,6 +31,14 @@ test('CLI formats and exit codes',()=>{
     const suite=parseSuite(example);suite.cases[0].steps[0].expectedKind='page';writeFileSync(file,JSON.stringify(suite));assert.equal(run(file).status,1);
     writeFileSync(file,'null');assert.equal(run(file).status,2);assert.equal(run(file,'--format','html').status,2);
     writeFileSync(file,' '.repeat(1048577));assert.equal(run(file).status,2);
+
+    const unicode=JSON.stringify({schemaVersion:1,cases:[{id:'café',steps:[{evidence:presets[0].data}]}]});
+    const malformed=Buffer.from(unicode);
+    malformed[malformed.indexOf('é')+1]=0x20;
+    writeFileSync(file,malformed);
+    r=run(file);assert.equal(r.status,2);assert.match(r.stderr,/UTF-8/i);assert.equal(r.stdout,'');
+    writeFileSync(file,'\uFEFF'+unicode);
+    r=run(file);assert.equal(r.status,0,r.stderr);assert.equal(JSON.parse(r.stdout).cases[0].id,'café');
   } finally {rmSync(dir,{recursive:true,force:true});}
 });
 

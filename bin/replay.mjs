@@ -18,7 +18,8 @@ try {
     length += bytesRead;
   }
   if (length > maxBytes) throw new Error('Replay file exceeds 1 MiB.');
-  const report = replay(parseSuite(buffer.subarray(0,length).toString('utf8')));
+  const text = new TextDecoder('utf-8',{fatal:true}).decode(buffer.subarray(0,length));
+  const report = replay(parseSuite(text));
   console.log(args[2] === 'markdown' ? markdown(report) : JSON.stringify(report,null,2));
   process.exitCode = report.totals.failed ? 1 : 0;
 } catch (error) {
