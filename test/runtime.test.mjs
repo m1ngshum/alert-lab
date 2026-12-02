@@ -48,6 +48,11 @@ test('config rejects arbitrary destinations and malformed mappings',()=>{
   assert.throws(()=>validateConfig({...config,selector:{}}));
   assert.throws(()=>validateConfig({...config,prometheus:{...config.prometheus,queries:{cpu:{query:'vector(1)'}}}}));
 });
+test('config rejects array-valued Prometheus URLs',()=>{
+  const url=['http://example.test/prometheus','other'];
+  assert.throws(()=>validateConfig({...config,prometheus:{...config.prometheus,url}}),
+    /Prometheus URL must be a string/);
+});
 test('configured Prometheus credentials cannot silently become anonymous',t=>{
   const dir=mkdtempSync(join(tmpdir(),'alert-lab-config-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));

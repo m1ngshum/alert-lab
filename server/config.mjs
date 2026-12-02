@@ -10,6 +10,7 @@ export class DatabasePathError extends Error {
 export function validateConfig(config) {
   if (!object(config) || !object(config.selector) || !Object.keys(config.selector).length || !Object.entries(config.selector).every(([k,v]) => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k) && typeof v === 'string' && v.length <= 200)) throw new Error('A nonempty exact-match label selector is required.');
   if (!object(config.prometheus) || !object(config.prometheus.queries)) throw new Error('Prometheus URL and query mappings are required.');
+  if (typeof config.prometheus.url !== 'string') throw new Error('Prometheus URL must be a string.');
   const url = new URL(config.prometheus.url);
   if (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('Prometheus URL must be HTTP(S), without credentials, query or fragment.');
   for (const [field,mapping] of Object.entries(config.prometheus.queries)) {
