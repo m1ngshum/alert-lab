@@ -29,8 +29,10 @@ $('replay-file').addEventListener('change', async event => {
   const file = event.target.files[0];
   if (!file) return;
   if (file.size > maxBytes) { run(''); $('replay-status').textContent = 'Cannot replay: file exceeds 1 MiB.'; return; }
-  try { const text = await file.text(); if (generation === importGeneration) run(text); }
-  catch { if (generation === importGeneration) {run(''); $('replay-status').textContent = 'Cannot read replay file.';} }
+  try {
+    const bytes = await file.arrayBuffer();
+    if (generation === importGeneration) run(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  } catch { if (generation === importGeneration) {run(''); $('replay-status').textContent = 'Cannot read replay file as UTF-8.';} }
 });
 $('replay-example').addEventListener('click', async () => {
   const generation = ++importGeneration;
