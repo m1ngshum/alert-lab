@@ -14,10 +14,13 @@ export async function collect(config, token, rechecks, {fetchImpl=fetch, now=Dat
     const url = queryEndpoint(config.url);
     url.searchParams.set('query',expression); url.searchParams.set('time',String(now/1000));url.searchParams.set('timeout','5s');
     const response = await fetchImpl(url,{headers:token?{Authorization:`Bearer ${token}`}:{},redirect:'error',signal:AbortSignal.any([budget,AbortSignal.timeout(6000)])});
-    if (!response.ok) throw new Error('query failed');
-    if (Number(response.headers.get('content-length') ?? 0) > 65536) throw new Error('response too large');
+    if (!response.body) throw new Error('empty query response');
     const reader=response.body.getReader();let size=0;const chunks=[];
-    try { for (;;) {const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>65536)throw new Error('response too large');chunks.push(value);} }
+    try {
+      if (!response.ok) throw new Error('query failed');
+      if (Number(response.headers.get('content-length') ?? 0) > 65536) throw new Error('response too large');
+      for (;;) {const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>65536)throw new Error('response too large');chunks.push(value);}
+    }
     finally {await reader.cancel().catch(()=>{});reader.releaseLock();}
     const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (body?.status !== 'success' || [body.warnings,body.infos].some(value =>

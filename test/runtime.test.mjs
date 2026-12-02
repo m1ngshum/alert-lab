@@ -264,6 +264,33 @@ test('malformed Prometheus responses leave the affected measurement unknown',asy
  assert.deepEqual(malformedAge.errors,['rate']);
  assert.deepEqual(requested,['age']);
 });
+test('discarded Prometheus responses are canceled without reading their bodies',async()=>{
+  const queries={rate:{query:'rate',freshnessQuery:'age',maxAgeSeconds:120}};
+  for (const [name,options] of [
+    ['HTTP error',{status:503}],
+    ['oversized body',{headers:{'content-length':'65537'}}]
+  ]) {
+    let canceled=0,reads=0;
+    const body=new ReadableStream({
+      pull(controller){reads++;controller.close();},
+      cancel(){canceled++;}
+    },{highWaterMark:0});
+    const requested=[];
+    const {evidence,errors}=await collect({...config.prometheus,queries},null,0,{
+      now:1000000,
+      fetchImpl:async url=>{
+        requested.push(url.searchParams.get('query'));
+        return new Response(body,options);
+      }
+    });
+    assert.deepEqual(errors,['rate'],name);
+    assert.equal(evidence.rate,undefined,name);
+    assert.deepEqual(requested,['age'],name);
+    assert.equal(reads,0,name);
+    assert.equal(canceled,1,name);
+    assert.equal(body.locked,false,name);
+  }
+});
 test('worker serializes collection and resumes durable due work',async()=>{
   const store=openStore(':memory:');let release,calls=0;const blocked=new Promise(resolve=>release=resolve);
   store.ingest(normalized(alert()),config.selector,1);
