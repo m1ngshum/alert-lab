@@ -387,6 +387,65 @@ test('malformed Prometheus responses leave the affected measurement unknown',asy
  assert.deepEqual(malformedAge.errors,['rate']);
  assert.deepEqual(requested,['age']);
 });
+test('Prometheus collection rejects malformed UTF-8 responses and preserves valid multi-byte labels',async()=>{
+  const queries={rate:{query:'rate',freshnessQuery:'age',maxAgeSeconds:120}};
+  const ageResponse=()=>Response.json({status:'success',data:{resultType:'scalar',result:[1000,'0']}});
+  const label='合成資料';
+  const valid=Buffer.from(JSON.stringify({status:'success',data:{resultType:'vector',result:[{metric:{service:label},value:[1000,'42']}]}}));
+  const labelStart=valid.indexOf(label);
+  const invalidByte=Buffer.from(valid);
+  invalidByte[labelStart]=0xff;
+  const truncatedUtf8=Buffer.from(valid);
+  truncatedUtf8[labelStart+2]=0x41;
+  const withBom=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),valid]);
+
+  for (const [name,bytes] of [
+    ['invalid byte',invalidByte],
+    ['truncated multi-byte sequence',truncatedUtf8],
+    ['UTF-8 BOM',withBom]
+  ]) {
+    const {evidence,errors}=await collect({...config.prometheus,queries},null,0,{
+      now:1000000,
+      fetchImpl:async (_url,{body})=>body.get('query')==='age'
+        ? ageResponse()
+        : new Response(bytes,{headers:{'Content-Type':'application/json'}})
+    });
+    assert.deepEqual(errors,['rate'],name);
+    assert.equal(evidence.rate,undefined,name);
+    assert.equal(evaluate({...presets[0].data,rate:evidence.rate}).kind,'review',name);
+  }
+
+  const requested=[];
+  const badAge=await collect({...config.prometheus,queries},null,0,{
+    now:1000000,
+    fetchImpl:async (_url,{body})=>{
+      requested.push(body.get('query'));
+      const ageBytes=Buffer.from(JSON.stringify({status:'success',data:{resultType:'vector',result:[{metric:{service:label},value:[1000,'0']}]}}));
+      ageBytes[ageBytes.indexOf(label)]=0xff;
+      return new Response(ageBytes,{headers:{'Content-Type':'application/json'}});
+    }
+  });
+  assert.deepEqual(badAge.errors,['rate']);
+  assert.equal(badAge.evidence.rate,undefined);
+  assert.deepEqual(requested,['age']);
+
+  const splitAt=labelStart+1;
+  const chunked=new ReadableStream({
+    start(controller){
+      controller.enqueue(valid.subarray(0,splitAt));
+      controller.enqueue(valid.subarray(splitAt));
+      controller.close();
+    }
+  });
+  const ok=await collect({...config.prometheus,queries},null,0,{
+    now:1000000,
+    fetchImpl:async (_url,{body})=>body.get('query')==='age'
+      ? ageResponse()
+      : new Response(chunked,{headers:{'Content-Type':'application/json'}})
+  });
+  assert.deepEqual(ok.errors,[]);
+  assert.equal(ok.evidence.rate,42);
+});
 test('Prometheus queries fit a bounded request line and preserve the complete form',async()=>{
   const query=`example_rate{service="${'合'.repeat(1000)}"}`;
   const freshnessQuery='vector(0)';
