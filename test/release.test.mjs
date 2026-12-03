@@ -14,7 +14,13 @@ const requiredJobs=['verify','codeql'].map(name=>({
 function mock({existing='',status=200,runs=[mainRun],jobs=requiredJobs}={}){
   let writes=0;let registryRequests=0;return {get writes(){return writes;},get registryRequests(){return registryRequests;},async fetch(url,options){
   assert.equal(options.redirect,'error');
-  if(options.method==='POST'){writes++;return Response.json({id:123},{status:201});}
+  if(options.method==='POST'){
+    assert.equal(url,`https://api.github.com/repos/${env.GITHUB_REPOSITORY}/releases`);
+    assert.deepEqual(JSON.parse(options.body),{
+      tag_name:'v0.1.6',target_commitish:env.GITHUB_SHA,name:'Alert Lab v0.1.6',draft:true
+    });
+    writes++;return Response.json({id:123},{status:201});
+  }
   if(url.includes('/actions/workflows/')){
     assert.equal(url,`https://api.github.com/repos/${env.GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${env.GITHUB_SHA}&per_page=1`);
     return Response.json({workflow_runs:runs});
@@ -24,7 +30,7 @@ function mock({existing='',status=200,runs=[mainRun],jobs=requiredJobs}={}){
     return Response.json({jobs});
   }
   if(url.includes('/token?')){registryRequests++;assert.ok(url.includes(encodeURIComponent(':pull,push')));return existing==='token-forbidden'?new Response(null,{status:403}):Response.json({token:'scoped-synthetic-token'});}
-  if(url.endsWith('/releases?per_page=100'))return Response.json(existing==='draft'?[{tag_name:'v0.1.5'}]:[]);
+  if(url.endsWith('/releases?per_page=100'))return Response.json(existing==='draft'?[{tag_name:'v0.1.6'}]:[]);
   return new Response(null,{status:existing&&url.includes(existing)?status:404});
 }};}
 test('release reserves only after checking GitHub and both registry versions',async()=>{const m=mock();assert.equal(await reserveRelease(env,m.fetch),123);assert.equal(m.writes,1);});
@@ -50,7 +56,7 @@ test('release requires both successful jobs from the same CI attempt',async()=>{
   }
 });
 test('release fails closed on existing artifacts, draft reservations and network errors',async()=>{
-  for(const existing of ['releases/tags','git/ref','manifests','draft','token-forbidden','0.1.5-amd64','0.1.5-arm64']){const m=mock({existing});await assert.rejects(()=>reserveRelease(env,m.fetch));assert.equal(m.writes,0);}
+  for(const existing of ['releases/tags','git/ref','manifests','draft','token-forbidden','0.1.6-amd64','0.1.6-arm64']){const m=mock({existing});await assert.rejects(()=>reserveRelease(env,m.fetch));assert.equal(m.writes,0);}
   const m=mock({existing:'manifests',status:503});await assert.rejects(()=>reserveRelease(env,m.fetch));assert.equal(m.writes,0);
   await assert.rejects(()=>reserveRelease({...env,GITHUB_REF:'refs/heads/feature'},mock().fetch));
 });
