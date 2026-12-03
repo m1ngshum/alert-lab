@@ -72,6 +72,59 @@ test('configured Prometheus credentials cannot silently become anonymous',t=>{
   writeFileSync(path,'synthetic-prometheus-token\n');
   assert.equal(loadConfig(configured).prometheusToken,'synthetic-prometheus-token');
 });
+test('configured Bearer credentials reject whitespace, control and non-ASCII characters before listening',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'alert-lab-token-syntax-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const env={CONFIG_PATH:join(dir,'config.json'),SERVICE_TOKEN_FILE:join(dir,'service-token'),PROMETHEUS_TOKEN_FILE:join(dir,'prometheus-token')};
+  const validService='synthetic-service-token-'.repeat(2);
+  writeFileSync(env.CONFIG_PATH,JSON.stringify(config));
+
+  for (const badService of [
+    `${validService} extra`,
+    `${validService}\nline2`,
+    `${validService}\x00`,
+    `${validService}\x7f`,
+    `${validService}é`,
+    Buffer.concat([Buffer.from(validService),Buffer.from([0xff])])
+  ]) {
+    writeFileSync(env.SERVICE_TOKEN_FILE,badService);
+    writeFileSync(env.PROMETHEUS_TOKEN_FILE,'synthetic-prometheus-token\n');
+    assert.throws(()=>loadConfig(env),/visible non-whitespace ASCII/);
+  }
+
+  writeFileSync(env.SERVICE_TOKEN_FILE,`${validService}\n`);
+  for (const badPrometheus of [
+    'Bearer synthetic-prometheus-token\n',
+    'first-line\nsecond-line',
+    'token\tvalue',
+    'token\x00value',
+    'token\x7fvalue',
+    'token–value',
+    Buffer.from('token-\xff-value')
+  ]) {
+    writeFileSync(env.PROMETHEUS_TOKEN_FILE,badPrometheus);
+    assert.throws(()=>loadConfig(env),/visible non-whitespace ASCII/);
+  }
+
+  writeFileSync(env.PROMETHEUS_TOKEN_FILE,'  prom_tok:abc-123.+/=~  \n');
+  assert.equal(loadConfig(env).prometheusToken,'prom_tok:abc-123.+/=~');
+
+  const startup=`
+    import {Server} from 'node:http';
+    Server.prototype.listen=()=>{console.log('listened');};
+    await import(process.argv[1]);
+  `;
+  const leaked='SECRET_BEARER_SHOULD_NOT_LOG';
+  writeFileSync(env.PROMETHEUS_TOKEN_FILE,`Bearer ${leaked}\n`);
+  const child=spawnSync(process.execPath,['--input-type=module','--eval',startup,new URL('../server/main.mjs',import.meta.url).href],{
+    cwd:dir,env:{...process.env,...env,DB_PATH:join(dir,'state.db'),PORT:'8080'},encoding:'utf8',timeout:5000
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status,1);
+  assert.equal(child.stdout,'');
+  assert.equal(child.stderr.includes(leaked),false);
+  assert.equal(JSON.parse(child.stderr).event,'startup_failed');
+});
 test('service accepts file-backed SQLite paths and refuses temporary ones before listening',t=>{
   const dir=mkdtempSync(join(tmpdir(),'alert-lab-db-path-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
