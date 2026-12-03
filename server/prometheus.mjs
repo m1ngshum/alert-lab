@@ -1,3 +1,5 @@
+import {isUtf8} from 'node:buffer';
+
 const booleans = new Set(['samples','logs','metrics','journeys']);
 const enums = {rejection:['expected','unexpected','unknown'],downstream:['healthy','strained','outage','unknown'],security:['none','suspicious','confirmed','unknown'],consistency:['consistent','conflicting']};
 const decimalSample = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
@@ -25,7 +27,9 @@ export async function collect(config, token, rechecks, {fetchImpl=fetch, now=Dat
       for (;;) {const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>65536)throw new Error('response too large');chunks.push(value);}
     }
     finally {await reader.cancel().catch(()=>{});reader.releaseLock();}
-    const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const data=Buffer.concat(chunks);
+    if (!isUtf8(data)) throw new Error('invalid utf8');
+    const body=JSON.parse(data.toString('utf8'));
     if (body?.status !== 'success' || [body.warnings,body.infos].some(value =>
       value!==undefined && (!Array.isArray(value) || value.length>0))) throw new Error('query incomplete');
     const result=body.data?.result;
