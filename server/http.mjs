@@ -19,6 +19,22 @@ function body(req) {
     req.on('error',()=>reject(Object.assign(new Error(),{status:400})));
   });
 }
+function parseRequestUrl(target) {
+  if (typeof target !== 'string' || !target) return null;
+  if (target === '*') return new URL('/*', 'http://localhost');
+  if (target.startsWith('/')) {
+    if (/^\/[\/\\]/.test(target)) return null;
+    try {
+      const url = new URL(target, 'http://localhost');
+      return url.origin === 'http://localhost' ? url : null;
+    } catch { return null; }
+  }
+  if (!/^https?:\/\//i.test(target) || /^https?:\/\/[^/?#\\]*@/i.test(target)) return null;
+  try {
+    const url = new URL(target);
+    return !url.username && !url.password ? url : null;
+  } catch { return null; }
+}
 export function makeServer({store,config,token,log=()=>{}}) {
   const digest=value=>createHash('sha256').update(value).digest();
   const expected=digest(token);
@@ -28,7 +44,8 @@ export function makeServer({store,config,token,log=()=>{}}) {
     res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     const send=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
     try {
-      const url=new URL(req.url,'http://localhost');
+      const url=parseRequestUrl(req.url);
+      if(!url)return send(400,{error:'Invalid request target'});
       if(req.method==='GET'&&url.pathname==='/healthz')return send(200,{status:'ok'});
       if(req.method==='GET'&&url.pathname==='/readyz') {try{store.healthy();return send(200,{status:'ready'});}catch{return send(503,{status:'unavailable'});}}
       if(req.method==='GET'&&files[url.pathname]) {

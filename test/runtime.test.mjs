@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
+import {connect} from 'node:net';
 import {existsSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -559,4 +560,73 @@ test('HTTP rejects malformed UTF-8 before ingesting any alert in the batch',asyn
     assert.equal(store.list(0,100).length,2);
     assert.equal(store.detail(normalized(second)[0].id).labels.service,second.labels.service);
   } finally {await new Promise(resolve=>server.close(resolve));store.close();}
+});
+
+test('HTTP rejects malformed or authority-confused request-targets with 400 without logging request_failed',async()=>{
+  const store=openStore(':memory:');
+  const token='synthetic-test-token-'.repeat(3);
+  const logs=[];
+  const server=makeServer({store,config,token,log:entry=>logs.push(entry)});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const port=server.address().port;
+  const rawRequest=(target,headers={})=>new Promise((resolve,reject)=>{
+    const socket=connect(port,'127.0.0.1',()=>{
+      const extra=Object.entries(headers).map(([k,v])=>`${k}: ${v}\r\n`).join('');
+      socket.write(`GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${extra}Connection: close\r\n\r\n`);
+    });
+    const chunks=[];
+    socket.on('data',chunk=>chunks.push(chunk));
+    socket.on('error',reject);
+    socket.on('end',()=>{
+      const raw=Buffer.concat(chunks).toString('utf8');
+      const sep=raw.indexOf('\r\n\r\n');
+      const head=raw.slice(0,sep),rest=raw.slice(sep+4);
+      const [statusLine,...headerLines]=head.split('\r\n');
+      const status=Number(statusLine.split(' ')[1]);
+      const isChunked=headerLines.some(line=>/^transfer-encoding:\s*chunked$/i.test(line));
+      let body=rest;
+      if(isChunked){
+        let out='',i=0;
+        while(i<rest.length){
+          const lineEnd=rest.indexOf('\r\n',i);if(lineEnd===-1)break;
+          const size=Number.parseInt(rest.slice(i,lineEnd),16);if(!size)break;
+          out+=rest.slice(lineEnd+2,lineEnd+2+size);i=lineEnd+2+size+2;
+        }
+        body=out;
+      }
+      resolve({status,body:JSON.parse(body)});
+    });
+  });
+  try {
+    for (const target of [
+      'http://[bad/healthz',
+      '//[bad/healthz',
+      '/\\[bad/healthz',
+      'http://localhost:99999/healthz',
+      '//evil.com/healthz',
+      '/\\evil.com/healthz',
+      '///healthz',
+      'http://user:pass@localhost/healthz',
+      'http://@localhost/healthz',
+      'ftp://localhost/healthz',
+    ]) {
+      const response=await rawRequest(target);
+      assert.equal(response.status,400,target);
+      assert.deepEqual(response.body,{error:'Invalid request target'},target);
+    }
+    assert.deepEqual(await rawRequest('/healthz'),{status:200,body:{status:'ok'}});
+    assert.deepEqual(await rawRequest('http://localhost/healthz'),{status:200,body:{status:'ok'}});
+    assert.deepEqual(await rawRequest('*'),{status:401,body:{error:'Unauthorized'}});
+    assert.deepEqual(await rawRequest('*',{Authorization:`Bearer ${token}`}),{status:404,body:{error:'Not found'}});
+    assert.deepEqual(await rawRequest('/v1/episodes'),{status:401,body:{error:'Unauthorized'}});
+    assert.deepEqual(await rawRequest('/v1/episodes',{Authorization:`Bearer ${token}`}),{status:200,body:{mode:'shadow',items:[],nextCursor:null}});
+    assert.deepEqual(logs,[]);
+
+    store.close();
+    assert.deepEqual(await rawRequest('/v1/episodes',{Authorization:`Bearer ${token}`}),{status:503,body:{error:'Service unavailable'}});
+    assert.deepEqual(logs,[{event:'request_failed'}]);
+  } finally {
+    await new Promise(resolve=>server.close(resolve));
+    try{store.close();}catch{}
+  }
 });
