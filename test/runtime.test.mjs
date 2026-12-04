@@ -674,6 +674,13 @@ test('HTTP rejects duplicate or malformed Host headers with 400 without logging 
       ['malformed IPv6 literal in Host header','1.1',['Host: [bad']],
       ['trailing data after IPv6 literal','1.1',['Host: [::1]extra']],
       ['percent-encoded forbidden host delimiter','1.1',['Host: localhost%2f']],
+      ['double quote in Host header','1.1',['Host: bad"host']],
+      ['backtick in Host header','1.1',['Host: bad`host']],
+      ['angle bracket in Host header','1.1',['Host: bad<host']],
+      ['caret in Host header','1.1',['Host: bad^host']],
+      ['braces and pipe in Host header','1.1',['Host: bad{host']],
+      ['pipe in Host header','1.1',['Host: bad|host']],
+      ['incomplete percent escape in Host header','1.1',['Host: bad%zzhost']],
       ['HTTP/1.0 duplicate Host headers','1.0',['Host: localhost','Host: evil.com']],
       ['HTTP/1.0 malformed Host header','1.0',['Host: user@localhost']],
     ]) {
@@ -681,6 +688,12 @@ test('HTTP rejects duplicate or malformed Host headers with 400 without logging 
       assert.equal(response.status,400,name);
       assert.deepEqual(response.body,{error:'Invalid host header'},name);
     }
+
+    const filler=count=>Array.from({length:count},(_,i)=>`X-Filler-${i}: v`);
+    assert.deepEqual(await send('1.1',['Host: localhost',...filler(97)]),{status:200,body:{status:'ok'}});
+    assert.deepEqual(await send('1.1',['Host: localhost',...filler(98)]),{status:400,body:{error:'Invalid host header'}});
+    const beyondLimit=await send('1.1',['Host: localhost',...filler(100),'Host: evil.com']);
+    assert.ok([400,431].includes(beyondLimit.status),`unexpected status ${beyondLimit.status}`);
 
     for (const [name,version,hostLines] of [
       ['hostname','1.1',['Host: localhost']],
