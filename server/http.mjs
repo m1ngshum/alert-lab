@@ -5,18 +5,38 @@ import {readFile} from 'node:fs/promises';
 import {LegacyTimestampConflict,validateWebhook} from './store.mjs';
 import {validateSuite} from '../web/replay.js';
 
+const MAX_BODY_BYTES = 1048576;
 function body(req) {
+  if (!req.headers['transfer-encoding'] && /^\d+$/.test(req.headers['content-length'] ?? '') && Number(req.headers['content-length']) > MAX_BODY_BYTES) {
+    req.resume();
+    return Promise.reject(Object.assign(new Error(),{status:413}));
+  }
   return new Promise((resolve,reject)=>{
     let size=0;const chunks=[];
-    req.on('data',chunk=>{size+=chunk.length;if(size>1048576){reject(Object.assign(new Error(),{status:413}));return;}chunks.push(chunk);});
-    req.on('end',()=>{
+    const cleanup=()=>{
+      req.off('data',onData);req.off('end',onEnd);req.off('error',onError);req.off('close',onClose);
+      chunks.length=0;
+    };
+    const fail=status=>{cleanup();reject(Object.assign(new Error(),{status}));};
+    const onData=chunk=>{
+      size+=chunk.length;
+      if(size>MAX_BODY_BYTES){fail(413);return;}
+      chunks.push(chunk);
+    };
+    const onEnd=()=>{
       try {
         const data=Buffer.concat(chunks);
+        cleanup();
         if (!isUtf8(data)) throw new Error('Invalid UTF-8');
         resolve(JSON.parse(data.toString('utf8')));
-      } catch {reject(Object.assign(new Error(),{status:400}));}
-    });
-    req.on('error',()=>reject(Object.assign(new Error(),{status:400})));
+      } catch {fail(400);}
+    };
+    const onError=()=>fail(400);
+    const onClose=()=>{if(!req.complete)fail(400);};
+    req.on('data',onData);
+    req.on('end',onEnd);
+    req.on('error',onError);
+    req.on('close',onClose);
   });
 }
 function parseRequestUrl(target) {
@@ -62,7 +82,17 @@ export function makeServer({store,config,token,log=()=>{}}) {
   const server=createServer(async(req,res)=>{
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Cache-Control','no-store');
     res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
-    const send=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
+    const hasUnreadBody=()=>!req.complete&&(
+      req.headers['transfer-encoding']!==undefined||
+      (req.headers['content-length']!==undefined&&!/^0+$/.test(req.headers['content-length']))
+    );
+    const send=(status,value)=>{
+      const headers={'Content-Type':'application/json'};
+      // RFC 9112 §9.6: tear down connections when rejecting oversized or unread request bodies.
+      if(status===413||hasUnreadBody())headers.Connection='close';
+      res.writeHead(status,headers);
+      res.end(JSON.stringify(value));
+    };
     try {
       if(!validHost(req,server.maxHeadersCount))return send(400,{error:'Invalid host header'});
       const url=parseRequestUrl(req.url);
@@ -72,7 +102,9 @@ export function makeServer({store,config,token,log=()=>{}}) {
       if(req.method==='GET'&&files[url.pathname]) {
         const file=files[url.pathname];const ext=file.split('.').at(-1);
         const data=await readFile(new URL('../web/'+file,import.meta.url));
-        res.writeHead(200,{'Content-Type':{html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',css:'text/css; charset=utf-8',json:'application/json'}[ext]});return res.end(data);
+        const headers={'Content-Type':{html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',css:'text/css; charset=utf-8',json:'application/json'}[ext]};
+        if(hasUnreadBody())headers.Connection='close';
+        res.writeHead(200,headers);return res.end(data);
       }
       const credentials=/^Bearer +(\S+)$/i.exec(req.headers.authorization??'');
       if(!credentials||!timingSafeEqual(digest(credentials[1]),expected)) {
