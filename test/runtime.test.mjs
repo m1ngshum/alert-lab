@@ -713,3 +713,148 @@ test('HTTP rejects duplicate or malformed Host headers with 400 without logging 
     store.close();
   }
 });
+
+function decodeHttpResponses(raw) {
+  const responses=[];
+  let offset=0;
+  while(offset<raw.length){
+    const sep=raw.indexOf('\r\n\r\n',offset);
+    if(sep===-1)break;
+    const head=raw.slice(offset,sep);
+    const [statusLine,...headerLines]=head.split('\r\n');
+    const status=Number(statusLine.split(' ')[1]);
+    const headers=Object.fromEntries(headerLines.map(line=>{
+      const idx=line.indexOf(':');
+      return [line.slice(0,idx).toLowerCase(),line.slice(idx+1).trim()];
+    }));
+    offset=sep+4;
+    let body='';
+    if(/^chunked$/i.test(headers['transfer-encoding']??'')){
+      while(offset<raw.length){
+        const lineEnd=raw.indexOf('\r\n',offset);
+        if(lineEnd===-1)break;
+        const size=Number.parseInt(raw.slice(offset,lineEnd),16);
+        offset=lineEnd+2;
+        if(!size){
+          offset+=2;
+          break;
+        }
+        body+=raw.slice(offset,offset+size);
+        offset+=size+2;
+      }
+    }else if(headers['content-length']!==undefined){
+      const length=Number(headers['content-length']);
+      body=raw.slice(offset,offset+length);
+      offset+=length;
+    }
+    responses.push({
+      status,
+      headers,
+      body:body&&(headers['content-type']??'').includes('application/json')?JSON.parse(body):body||null
+    });
+  }
+  return responses;
+}
+
+function sendRawSequence(port, firstRequest, followUpRequest) {
+  return new Promise((resolve,reject)=>{
+    const socket=connect(port,'127.0.0.1',()=>socket.write(firstRequest));
+    const chunks=[];
+    let sentFollowUp=false;
+    let timedOut=false;
+    socket.setTimeout(1500,()=>{timedOut=true;socket.destroy();});
+    socket.on('data',chunk=>{
+      chunks.push(chunk);
+      if(followUpRequest&&!sentFollowUp&&Buffer.concat(chunks).includes('\r\n\r\n')){
+        sentFollowUp=true;
+        if(!socket.destroyed&&socket.writable)socket.write(followUpRequest);
+      }
+    });
+    socket.on('error',error=>{
+      if(!['EPIPE','ECONNRESET'].includes(error.code))reject(error);
+    });
+    socket.on('close',()=>resolve({
+      timedOut,
+      responses:decodeHttpResponses(Buffer.concat(chunks).toString('utf8'))
+    }));
+  });
+}
+
+test('HTTP tears down 413 and unread-body rejections with Connection: close while preserving keep-alive for read bodies',async()=>{
+  const store=openStore(':memory:');
+  const token='synthetic-test-token-'.repeat(3);
+  const logs=[];
+  const server=makeServer({store,config,token,log:entry=>logs.push(entry)});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const port=server.address().port;
+  const auth=`Authorization: Bearer ${token}\r\n`;
+  const healthz='GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n';
+  try {
+    const oversizedDeclared=await sendRawSequence(
+      port,
+      `POST /v1/webhooks/alertmanager HTTP/1.1\r\nHost: localhost\r\n${auth}Content-Type: application/json\r\nContent-Length: 2097152\r\n\r\n{"partial":true}`,
+      healthz
+    );
+    assert.equal(oversizedDeclared.timedOut,false);
+    assert.deepEqual(oversizedDeclared.responses.map(r=>r.status),[413]);
+    assert.equal(oversizedDeclared.responses[0].headers.connection,'close');
+    assert.deepEqual(oversizedDeclared.responses[0].body,{error:'Invalid or incomplete webhook batch'});
+
+    const oversizedChunked=await sendRawSequence(
+      port,
+      `POST /v1/webhooks/alertmanager HTTP/1.1\r\nHost: localhost\r\n${auth}Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n100001\r\n${'x'.repeat(1048577)}\r\n`,
+      healthz
+    );
+    assert.equal(oversizedChunked.timedOut,false);
+    assert.deepEqual(oversizedChunked.responses.map(r=>r.status),[413]);
+    assert.equal(oversizedChunked.responses[0].headers.connection,'close');
+    assert.deepEqual(oversizedChunked.responses[0].body,{error:'Invalid or incomplete webhook batch'});
+
+    for (const [name,rawRequest,expectedStatus] of [
+      ['415 unread body',`POST /v1/webhooks/alertmanager HTTP/1.1\r\nHost: localhost\r\n${auth}Content-Type: text/plain\r\nContent-Length: 100\r\n\r\nhello`,415],
+      ['401 unread body','POST /v1/webhooks/alertmanager HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\nhello',401],
+      ['404 unread body',`POST /unknown HTTP/1.1\r\nHost: localhost\r\n${auth}Content-Length: 100\r\n\r\nhello`,404],
+      ['200 static with unread body','GET /index.html HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\nhello',200],
+    ]) {
+      const result=await sendRawSequence(port,rawRequest,healthz);
+      assert.equal(result.timedOut,false,name);
+      assert.deepEqual(result.responses.map(r=>r.status),[expectedStatus],name);
+      assert.equal(result.responses[0].headers.connection,'close',name);
+    }
+
+    // Exact 1 MiB valid payload still succeeds and preserves keep-alive for follow-up requests.
+    const basePayload=batch(alert('firing','0000000000000001'));
+    basePayload.alerts[0].annotations={pad:''};
+    const baseBytes=Buffer.byteLength(JSON.stringify(basePayload));
+    basePayload.alerts[0].annotations.pad='a'.repeat(1048576-baseBytes);
+    const exactBody=JSON.stringify(basePayload);
+    assert.equal(Buffer.byteLength(exactBody),1048576);
+    const exactResult=await sendRawSequence(
+      port,
+      `POST /v1/webhooks/alertmanager HTTP/1.1\r\nHost: localhost\r\n${auth}Content-Type: application/json\r\nContent-Length: 1048576\r\n\r\n${exactBody}`,
+      healthz
+    );
+    assert.equal(exactResult.timedOut,false);
+    assert.deepEqual(exactResult.responses.map(r=>r.status),[202,200]);
+    assert.equal(exactResult.responses[0].headers.connection,'keep-alive');
+    assert.deepEqual(exactResult.responses[1].body,{status:'ok'});
+
+    // Complete invalid-JSON POST still consumes the body and preserves keep-alive.
+    const invalidJsonResult=await sendRawSequence(
+      port,
+      `POST /v1/webhooks/alertmanager HTTP/1.1\r\nHost: localhost\r\n${auth}Content-Type: application/json\r\nContent-Length: 3\r\n\r\nbad`,
+      healthz
+    );
+    assert.equal(invalidJsonResult.timedOut,false);
+    assert.deepEqual(invalidJsonResult.responses.map(r=>r.status),[400,200]);
+    assert.equal(invalidJsonResult.responses[0].headers.connection,'keep-alive');
+    assert.deepEqual(invalidJsonResult.responses[1].body,{status:'ok'});
+
+    assert.equal(store.list(0,100).length,1);
+    assert.deepEqual(logs,[]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve=>server.close(resolve));
+    store.close();
+  }
+});
