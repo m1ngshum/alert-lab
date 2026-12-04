@@ -609,12 +609,19 @@ test('HTTP rejects malformed or authority-confused request-targets with 400 with
       'http://user:pass@localhost/healthz',
       'http://@localhost/healthz',
       'ftp://localhost/healthz',
+      '/healthz#fragment',
+      'http://localhost/healthz#fragment',
+      '/healthz\\..\\healthz',
+      'http://localhost/healthz\\..\\healthz',
+      'http:///localhost/healthz',
+      'https:////localhost/healthz',
     ]) {
       const response=await rawRequest(target);
       assert.equal(response.status,400,target);
       assert.deepEqual(response.body,{error:'Invalid request target'},target);
     }
     assert.deepEqual(await rawRequest('/healthz'),{status:200,body:{status:'ok'}});
+    assert.deepEqual(await rawRequest('/healthz?q=%23%5C'),{status:200,body:{status:'ok'}});
     assert.deepEqual(await rawRequest('http://localhost/healthz'),{status:200,body:{status:'ok'}});
     assert.deepEqual(await rawRequest('*'),{status:401,body:{error:'Unauthorized'}});
     assert.deepEqual(await rawRequest('*',{Authorization:`Bearer ${token}`}),{status:404,body:{error:'Not found'}});
