@@ -20,16 +20,18 @@ function body(req) {
   });
 }
 function parseRequestUrl(target) {
-  if (typeof target !== 'string' || !target) return null;
+  // Reject syntax that URL would strip or reinterpret before routing.
+  if (typeof target !== 'string' || !target || /[\\#]/.test(target)) return null;
   if (target === '*') return new URL('/*', 'http://localhost');
   if (target.startsWith('/')) {
-    if (/^\/[\/\\]/.test(target)) return null;
+    if (target.startsWith('//')) return null;
     try {
       const url = new URL(target, 'http://localhost');
       return url.origin === 'http://localhost' ? url : null;
     } catch { return null; }
   }
-  if (!/^https?:\/\//i.test(target) || /^https?:\/\/[^/?#\\]*@/i.test(target)) return null;
+  const authority = /^https?:\/\/([^/?]+)/i.exec(target)?.[1];
+  if (!authority || authority.includes('@')) return null;
   try {
     const url = new URL(target);
     return !url.username && !url.password ? url : null;
