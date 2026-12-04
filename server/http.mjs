@@ -37,6 +37,22 @@ function parseRequestUrl(target) {
     return !url.username && !url.password ? url : null;
   } catch { return null; }
 }
+function validHost(req) {
+  let host = null;
+  const rawHeaders = Array.isArray(req.rawHeaders) ? req.rawHeaders : [];
+  for (let i = 0; i < rawHeaders.length; i += 2) {
+    if (rawHeaders[i].toLowerCase() !== 'host') continue;
+    if (host !== null) return false;
+    host = rawHeaders[i + 1];
+  }
+  if (host === null) return req.httpVersionMajor === 1 && req.httpVersionMinor === 0;
+  // RFC 9112 §3.2 / RFC 9110 §7.2: single valid uri-host [":" port], rejecting delimiters URL normalizes away.
+  if (!/^[\x21-\x7e]+$/.test(host) || /[/?#\\@]/.test(host) || host.endsWith(':')) return false;
+  try {
+    const url = new URL(`http://${host}`);
+    return !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash;
+  } catch { return false; }
+}
 export function makeServer({store,config,token,log=()=>{}}) {
   const digest=value=>createHash('sha256').update(value).digest();
   const expected=digest(token);
@@ -46,6 +62,7 @@ export function makeServer({store,config,token,log=()=>{}}) {
     res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     const send=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
     try {
+      if(!validHost(req))return send(400,{error:'Invalid host header'});
       const url=parseRequestUrl(req.url);
       if(!url)return send(400,{error:'Invalid request target'});
       if(req.method==='GET'&&url.pathname==='/healthz')return send(200,{status:'ok'});
