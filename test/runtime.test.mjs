@@ -858,3 +858,70 @@ test('HTTP tears down 413 and unread-body rejections with Connection: close whil
     store.close();
   }
 });
+
+function sendSlowHeaders(port, initial, {trickleLine=null,trickleMs=1000,timeoutMs=9500}={}) {
+  return new Promise((resolve,reject)=>{
+    const startedAt=Date.now();
+    const chunks=[];
+    let timedOut=false;
+    let trickleTimer=null;
+    const stopTrickle=()=>{if(trickleTimer){clearInterval(trickleTimer);trickleTimer=null;}};
+    const socket=connect(port,'127.0.0.1',()=>{
+      socket.write(initial);
+      if(trickleLine){
+        trickleTimer=setInterval(()=>{
+          if(!socket.destroyed&&socket.writable)socket.write(trickleLine);
+        },trickleMs);
+      }
+    });
+    socket.setTimeout(timeoutMs,()=>{timedOut=true;stopTrickle();socket.destroy();});
+    socket.on('data',chunk=>chunks.push(chunk));
+    socket.on('error',error=>{
+      stopTrickle();
+      if(!['EPIPE','ECONNRESET'].includes(error.code))reject(error);
+    });
+    socket.on('close',()=>{
+      stopTrickle();
+      resolve({
+        timedOut,
+        elapsedMs:Date.now()-startedAt,
+        responses:decodeHttpResponses(Buffer.concat(chunks).toString('utf8'))
+      });
+    });
+  });
+}
+
+test('HTTP configures headersTimeout < requestTimeout and closes incomplete or slow headers with 408',async()=>{
+  const store=openStore(':memory:');
+  const token='synthetic-test-token-'.repeat(3);
+  const logs=[];
+  const server=makeServer({store,config,token,log:entry=>logs.push(entry)});
+  assert.ok(server.headersTimeout>0);
+  assert.ok(server.requestTimeout>0);
+  assert.ok(server.headersTimeout<server.requestTimeout);
+  assert.equal(server.headersTimeout,5000);
+  assert.equal(server.requestTimeout,10000);
+  assert.equal(server.connectionsCheckingInterval,1000);
+  assert.equal(server.maxHeadersCount,100);
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const port=server.address().port;
+  const maxWaitMs=server.headersTimeout+server.connectionsCheckingInterval+2500;
+  try {
+    const [incomplete,trickled]=await Promise.all([
+      sendSlowHeaders(port,'GET /healthz HTTP/1.1\r\nHost: localhost\r\n',{timeoutMs:maxWaitMs+1000}),
+      sendSlowHeaders(port,'GET /healthz HTTP/1.1\r\nHost: localhost\r\n',{trickleLine:'X-Slow: 1\r\n',trickleMs:1000,timeoutMs:maxWaitMs+1000})
+    ]);
+    for (const [name,result] of [['incomplete headers',incomplete],['slow-trickle headers',trickled]]) {
+      assert.equal(result.timedOut,false,name);
+      assert.ok(result.elapsedMs<=maxWaitMs,`${name} took ${result.elapsedMs}ms (limit ${maxWaitMs}ms)`);
+      assert.equal(result.responses.length,1,name);
+      assert.equal(result.responses[0].status,408,name);
+      assert.equal(result.responses[0].headers.connection,'close',name);
+    }
+    assert.deepEqual(logs,[]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve=>server.close(resolve));
+    store.close();
+  }
+});
