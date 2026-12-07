@@ -26,6 +26,7 @@ jobs:
           ALERT_LAB_AM_DIR: .tools
       - run: python3 -m unittest discover -s test -p "*_test.py"
       - run: npm run build:demo
+      - run: diff -qr web dist
       - run: npm audit --audit-level=high
       - run: python3 scripts/install-tools.py helm kind trivy gitleaks
       - run: echo "$PWD/.tools" >> "$GITHUB_PATH"
