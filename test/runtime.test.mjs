@@ -859,6 +859,86 @@ test('HTTP tears down 413 and unread-body rejections with Connection: close whil
   }
 });
 
+test('HTTP authenticates and validates Expect: 100-continue before calling writeContinue',async()=>{
+  const store=openStore(':memory:');
+  const token='synthetic-test-token-'.repeat(3);
+  const logs=[];
+  const server=makeServer({store,config,token,log:entry=>logs.push(entry)});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const port=server.address().port;
+  const auth=`Authorization: Bearer ${token}\r\n`;
+  const healthz='GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n';
+  try {
+    for (const [name,extraHeaders] of [
+      ['missing auth',''],
+      ['invalid auth','Authorization: Bearer wrong-token\r\n'],
+    ]) {
+      const unauth=await sendRawSequence(
+        port,
+        `POST /v1/webhooks/alertmanager HTTP/1.1\r\nHost: localhost\r\n${extraHeaders}Expect: 100-continue\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n`,
+        healthz
+      );
+      assert.equal(unauth.timedOut,false,name);
+      assert.deepEqual(unauth.responses.map(r=>r.status),[401],name);
+      assert.equal(unauth.responses[0].headers['www-authenticate'],'Bearer realm="alert-lab"',name);
+      assert.equal(unauth.responses[0].headers.connection,'close',name);
+      assert.equal(unauth.responses[0].headers['x-content-type-options'],'nosniff',name);
+      assert.deepEqual(unauth.responses[0].body,{error:'Unauthorized'},name);
+    }
+
+    const wrongType=await sendRawSequence(
+      port,
+      `POST /v1/webhooks/alertmanager HTTP/1.1\r\nHost: localhost\r\n${auth}Expect: 100-continue\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\n`,
+      healthz
+    );
+    assert.equal(wrongType.timedOut,false);
+    assert.deepEqual(wrongType.responses.map(r=>r.status),[415]);
+    assert.equal(wrongType.responses[0].headers.connection,'close');
+    assert.equal(wrongType.responses[0].headers['x-content-type-options'],'nosniff');
+    assert.deepEqual(wrongType.responses[0].body,{error:'Expected application/json'});
+
+    const badHost=await sendRawSequence(
+      port,
+      `POST /v1/webhooks/alertmanager HTTP/1.1\r\nHost: bad host\r\n${auth}Expect: 100-continue\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n`,
+      healthz
+    );
+    assert.equal(badHost.timedOut,false);
+    assert.deepEqual(badHost.responses.map(r=>r.status),[400]);
+    assert.equal(badHost.responses[0].headers.connection,'close');
+    assert.deepEqual(badHost.responses[0].body,{error:'Invalid host header'});
+
+    const validBody=JSON.stringify(batch(alert('firing','100c000000000001')));
+    const accepted=await sendRawSequence(
+      port,
+      `POST /v1/webhooks/alertmanager HTTP/1.1\r\nHost: localhost\r\n${auth}Expect: 100-continue\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(validBody)}\r\n\r\n`,
+      `${validBody}${healthz}`
+    );
+    assert.equal(accepted.timedOut,false);
+    assert.deepEqual(accepted.responses.map(r=>r.status),[100,202,200]);
+    assert.equal(accepted.responses[1].body.accepted,1);
+    assert.equal(accepted.responses[1].headers.connection,'keep-alive');
+    assert.deepEqual(accepted.responses[2].body,{status:'ok'});
+
+    const invalidJson=await sendRawSequence(
+      port,
+      `POST /v1/webhooks/alertmanager HTTP/1.1\r\nHost: localhost\r\n${auth}Expect: 100-continue\r\nContent-Type: application/json\r\nContent-Length: 3\r\n\r\n`,
+      `bad${healthz}`
+    );
+    assert.equal(invalidJson.timedOut,false);
+    assert.deepEqual(invalidJson.responses.map(r=>r.status),[100,400,200]);
+    assert.equal(invalidJson.responses[1].headers.connection,'keep-alive');
+    assert.deepEqual(invalidJson.responses[1].body,{error:'Invalid or incomplete webhook batch'});
+    assert.deepEqual(invalidJson.responses[2].body,{status:'ok'});
+
+    assert.equal(store.list(0,100).length,1);
+    assert.deepEqual(logs,[]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve=>server.close(resolve));
+    store.close();
+  }
+});
+
 function sendSlowHeaders(port, initial, {trickleLine=null,trickleMs=1000,timeoutMs=9500}={}) {
   return new Promise((resolve,reject)=>{
     const startedAt=Date.now();
