@@ -79,7 +79,13 @@ export function makeServer({store,config,token,log=()=>{}}) {
   const digest=value=>createHash('sha256').update(value).digest();
   const expected=digest(token);
   const files={'/':'index.html','/index.html':'index.html','/styles.css':'styles.css','/app.js':'app.js','/policy.js':'policy.js','/replay.js':'replay.js','/replay-ui.js':'replay-ui.js','/examples.json':'examples.json'};
-  const server=createServer(async(req,res)=>{
+  const server=createServer({
+    // Validate headersTimeout < requestTimeout at construction; keep Slowloris header bound tighter than total request bound.
+    headersTimeout:5000,
+    requestTimeout:10000,
+    // Poll connections every 1s (instead of Node's 30s default) so configured timeouts fire near their bounds.
+    connectionsCheckingInterval:1000
+  },async(req,res)=>{
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Cache-Control','no-store');
     res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     const hasUnreadBody=()=>!req.complete&&(
@@ -139,6 +145,7 @@ export function makeServer({store,config,token,log=()=>{}}) {
       return send(404,{error:'Not found'});
     } catch {log({event:'request_failed'});if(!res.headersSent)send(503,{error:'Service unavailable'});else res.end();}
   });
-  server.requestTimeout=10000;server.headersTimeout=15000;server.maxHeadersCount=100;
+  // Node's Server constructor resets maxHeadersCount to null after option validation, so assign it on the instance.
+  server.maxHeadersCount=100;
   return server;
 }
