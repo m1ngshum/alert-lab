@@ -8,11 +8,11 @@ Tool/action updates must update immutable pins and checksums. Avoid adding depen
 
 ## Validate the surface you change
 
-Root `npm test` covers the internal service, replay and playground/dogfood tests. Run relevant chart assertions and durability/integration checks for container changes.
+Root `npm test` covers the internal service, replay and playground/dogfood JS tests (`test/alertmanager-route.test.mjs` skips unless `ALERT_LAB_AM_DIR` is set after installing `alertmanager` and `amtool`). Also run `python3 -m unittest discover -s test -p "*_test.py"` for launcher, release-artifact and security-report unit tests, `npm run build:demo && diff -qr web dist` for public demo static-tree parity, and relevant chart assertions (`node scripts/chart-check.mjs`) and durability/integration checks (`python3 scripts/kind-test.py`) for container or chart changes.
 
 For the separate public MCP package, run from `mcp/`:
 
-These commands require the separate implementation checkout; this documentation-only checkpoint does not add its source, package manifests or tooling. Publishing that implementation with dedicated hosted CI remains milestone M0.
+These commands require the separate implementation checkout; the default branch currently contains only the MCP documentation (not its source, package manifests or tooling). Publishing that implementation with dedicated hosted CI remains milestone M0.
 
 ```sh
 npm ci --ignore-scripts

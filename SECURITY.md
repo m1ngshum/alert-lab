@@ -91,3 +91,13 @@ Application reachability for these residual CVEs has not been established or rul
 Checked 1 December 2026. The container source pin uses [Node 26.13.1 LTS](https://nodejs.org/en/blog/release/v26.13.1), which includes upstream security fixes for HTTP, HTTP/2, TLS and other Node components. The verified builder already used 26.13.1. The runtime build uses the upstream archive checksum and applies the existing bundled-zlib backport to the same verified gzip source. Both native builds still require the official binary control and the patched binary regression.
 
 Published image digests retain their original Node builds. Check the image's provenance and Node build receipt for its exact version.
+
+## Main runtime and base-package maintenance (9 December 2026)
+
+On `main` (prepared `0.1.7`, not yet published; `v0.1.4` remains the latest published release):
+
+- **Builder vs. custom runtime Node pins:** The `Dockerfile` builder stage uses `node:26.14.0-trixie-slim`, whereas `runtime/node-source.json` (the shipped custom binary with `patches/node-zlib.patch`), `.node-version`, `tools.lock.json`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, and `netlify.toml` remain pinned to Node `26.13.1` LTS (`v26.13.1-alertlab-zlib-df84af25`). Node `26.13.1` is the security release; `26.14.0` is a non-security minor LTS release.
+- **Debian 13 runtime packages:** `runtime/debian.json` and `scripts/runtime-libraries.py` stage the checksum-pinned Debian 13 security update `libc6` `2.41-12+deb13u6` (`amd64`/`arm64`) alongside `gcr.io/distroless/base-nossl-debian13:nonroot` and GCC runtime packages pinned at `14.2.0-19`. (`v0.1.4` shipped `libc6` `2.41-12+deb13u4` and custom Node `26.13.0`.)
+- **HTTP/demo headers:** `netlify.toml` matches `server/http.mjs` and `web/index.html` with `form-action 'none'`, `script-src 'self'`, and `style-src 'self'`.
+
+Per-architecture CI Trivy scans passed on `main` at `8eb3b8b87d8f2307d7972fd08f549bd51a3ca685`; the retained release inventories (`scan-amd64.json`, `scan-arm64.json`, `security-amd64.md`, `security-arm64.md`) for a `0.1.7` release remain gated by the `release` workflow and protected environment approval.
