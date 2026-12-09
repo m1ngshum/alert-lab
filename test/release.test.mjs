@@ -17,7 +17,7 @@ function mock({existing='',status=200,runs=[mainRun],jobs=requiredJobs}={}){
   if(options.method==='POST'){
     assert.equal(url,`https://api.github.com/repos/${env.GITHUB_REPOSITORY}/releases`);
     assert.deepEqual(JSON.parse(options.body),{
-      tag_name:'v0.1.6',target_commitish:env.GITHUB_SHA,name:'Alert Lab v0.1.6',draft:true
+      tag_name:'v0.1.7',target_commitish:env.GITHUB_SHA,name:'Alert Lab v0.1.7',draft:true
     });
     writes++;return Response.json({id:123},{status:201});
   }
@@ -30,7 +30,7 @@ function mock({existing='',status=200,runs=[mainRun],jobs=requiredJobs}={}){
     return Response.json({jobs});
   }
   if(url.includes('/token?')){registryRequests++;assert.ok(url.includes(encodeURIComponent(':pull,push')));return existing==='token-forbidden'?new Response(null,{status:403}):Response.json({token:'scoped-synthetic-token'});}
-  if(url.endsWith('/releases?per_page=100'))return Response.json(existing==='draft'?[{tag_name:'v0.1.6'}]:[]);
+  if(url.endsWith('/releases?per_page=100'))return Response.json(existing==='draft'?[{tag_name:'v0.1.7'}]:[]);
   return new Response(null,{status:existing&&url.includes(existing)?status:404});
 }};}
 test('release reserves only after checking GitHub and both registry versions',async()=>{const m=mock();assert.equal(await reserveRelease(env,m.fetch),123);assert.equal(m.writes,1);});
@@ -56,7 +56,7 @@ test('release requires both successful jobs from the same CI attempt',async()=>{
   }
 });
 test('release fails closed on existing artifacts, draft reservations and network errors',async()=>{
-  for(const existing of ['releases/tags','git/ref','manifests','draft','token-forbidden','0.1.6-amd64','0.1.6-arm64']){const m=mock({existing});await assert.rejects(()=>reserveRelease(env,m.fetch));assert.equal(m.writes,0);}
+  for(const existing of ['releases/tags','git/ref','manifests','draft','token-forbidden','0.1.7-amd64','0.1.7-arm64']){const m=mock({existing});await assert.rejects(()=>reserveRelease(env,m.fetch));assert.equal(m.writes,0);}
   const m=mock({existing:'manifests',status:503});await assert.rejects(()=>reserveRelease(env,m.fetch));assert.equal(m.writes,0);
   await assert.rejects(()=>reserveRelease({...env,GITHUB_REF:'refs/heads/feature'},mock().fetch));
 });
