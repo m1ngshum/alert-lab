@@ -176,6 +176,10 @@
     }
   },
   "npm": "12.2.2",
+  "npmBootstrap": {
+    "url": "https://registry.npmjs.org/npm/-/npm-12.2.2.tgz",
+    "sha256": "07fecbf753e2c3bc10ebeb3e9ed8738f6a0cc1292998b79e2e9f1dd2a5525e0c"
+  },
   "dogfoodVm": {
     "lima": {
       "version": "2.3.0",
