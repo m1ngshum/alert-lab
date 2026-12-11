@@ -21,12 +21,11 @@ const require=createRequire(import.meta.url);
 assert.equal(process.getuid(),1000);
 const receipt=JSON.parse(readFileSync('/usr/share/doc/node/build.json','utf8'));
 for(const [key,value] of Object.entries(expected))assert.equal(receipt[key],value);
-assert.equal(process.version,'v'+expected.version+'-'+expected.tag);
+assert.equal(process.version,'v'+expected.version);
 assert.equal(typeof globalThis.Temporal,'undefined');
 assert.equal(receipt.nodeVersion,process.version);
 assert.equal(receipt.binarySha256,createHash('sha256').update(readFileSync(process.execPath)).digest('hex'));
-assert.deepEqual(receipt.unpatchedControl,{EPIPE:'stale',EAGAIN:'stale'});
-assert.deepEqual(receipt.patchedRegression,{EPIPE:'reset',EAGAIN:'reset'});
+assert.deepEqual(receipt.zlibRegression,{EPIPE:'reset',EAGAIN:'reset'});
 assert.ok(rootCertificates.length>100);
 assert.ok(readFileSync('/etc/ssl/certs/ca-certificates.crt','utf8').includes('BEGIN CERTIFICATE'));
 for(const packageName of ['libatomic1','libgcc-s1','libstdc++6']) {

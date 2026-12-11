@@ -1,5 +1,5 @@
 {
-  "node": "26.13.1",
+  "node": "26.15.0",
   "actions": {
     "actions/checkout": {
       "version": "v7.0.1",

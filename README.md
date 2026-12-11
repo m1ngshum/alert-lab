@@ -14,7 +14,7 @@ Open the [public playground](https://alert-lab.m1ngshum.com), or serve `web/` wi
 
 Choose one of five scenarios, edit evidence, inspect the decision and simulate rechecks. Import JSON to replay ordered evidence snapshots separately from the sliders. Export current evidence or download JSON/Markdown results. The public demo uses synthetic evidence and makes no connection to a deployed runtime. The authenticated local lab stays inside its isolated VM. Cloudflare manages the demo subdomain DNS.
 
-With Node 26.13.1:
+With the Node version pinned in `.node-version`:
 
 ```sh
 node bin/replay.mjs web/examples.json
@@ -141,7 +141,7 @@ For persistent manual dogfooding with real recheck intervals, see [the isolated 
 
 Use the pinned current Node/npm versions in `tools.lock.json` and `package.json`, then `npm ci` and `npm test`. CI verifies tests, chart assertions, secret/dependency/image scans, real kind integration and CodeQL. Public-release workflow is manually invoked on protected `main`; it checks successful verification for that exact commit, publishes versioned multi-architecture images/OCI chart and attaches provenance and SBOMs.
 
-The container builds a checksum-pinned Node source release with the upstream bundled-zlib backport in `patches/node-zlib.patch`. The custom version, source/patch pins, binary digest and direct regression results are included in each image and release. Both architectures build and test natively; the first source build is substantially slower than pulling the upstream binary, and later builds reuse compilation layers. Local development Node installations are unchanged. See [SECURITY.md](SECURITY.md) for the fix and maintenance scope.
+The container builds a checksum-pinned Node source release and tests its bundled zlib directly. The source pin, binary digest and regression results are included in each image and release. Both architectures build and test natively. The first source build takes longer than pulling the upstream binary, and later builds reuse compilation layers. See [SECURITY.md](SECURITY.md) for the fix and maintenance scope.
 
 No runtime credentials or evidence enter the public playground. Reporting reduced paging, incident accuracy or production readiness requires historical evaluation and shadow-operation evidence that this project does not yet have.
 

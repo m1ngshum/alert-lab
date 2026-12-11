@@ -8,7 +8,7 @@ Reviewed 9 December 2026 against product `main` (`8eb3b8b87d8f2307d7972fd08f549b
 | [Roadmap](ROADMAP.md) | Delivered `v0.1.4` baseline, pending release status on `main`, separate optional internal Jev and public MCP tracks, acceptance gates and deferred work. |
 | [Contributing](CONTRIBUTING.md) | Regression, policy-preservation and CI expectations (Node, Python, demo static-tree parity and chart/security checks). No incidental automation of operational actions. |
 | [Operations](OPERATIONS.md) | Backup/restore, single-replica/PVC lifecycle, shadow-route boundary pointer, schema-3/legacy timestamp handling and protected artifact publishing (updated chart verification example to published `v0.1.4`). |
-| [Security](SECURITY.md) | Supported scope, bundled-zlib backport, dated `v0.1.0`–`v0.1.3` findings, Node `26.13.1`/`26.14.0` builder-runtime pin split and 9 December `libc6` (`2.41-12+deb13u6`) maintenance disclosure. |
+| [Security](SECURITY.md) | Supported scope, dated `v0.1.0`–`v0.1.3` findings, Node `26.15.0` and its bundled zlib fix, and `libc6` (`2.41-12+deb13u6`) maintenance. |
 | [Review record](REVIEW.md) | Historical Astra review and validation snapshots (6–12 November 2026). Earlier pending statements describe their dated candidate, not current release status. Publication of `v0.1.4` was verified through the GitHub release record; no historical review evidence rewritten. |
 | [Isolated lab](examples/dogfood/README.md) | Host isolation, real rechecks, UI/replay/comparison, cursor pagination and teardown. Confirmed launcher/image/chart pins remain `v0.1.2`. No host/VM operations performed. |
 

@@ -8,7 +8,7 @@ Isolated anonymous HTTPS MCP service and portable plugin for supplied, sanitized
 
 The default branch currently contains only this documentation, not the Worker implementation, package manifests or tooling. The commands below apply to the separate implementation checkout. Publishing and validating that source, including dedicated hosted CI, is milestone M0 in [the roadmap](../ROADMAP.md).
 
-Use the pinned Node 26.13.0 and npm 12.2.2 toolchain from that implementation checkout (root `alert-lab` now pins Node 26.13.1; `package.json` supports `>=26.13.0 <27`). From this directory:
+Use the pinned Node 26.13.0 and npm 12.2.2 toolchain from that implementation checkout. From this directory:
 
 ```sh
 npm ci --ignore-scripts
