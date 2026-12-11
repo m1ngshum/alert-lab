@@ -6,8 +6,11 @@ import {LegacyTimestampConflict,validateWebhook} from './store.mjs';
 import {validateSuite} from '../web/replay.js';
 
 const MAX_BODY_BYTES = 1048576;
+function isOversizedDeclaredBody(req) {
+  return !req.headers['transfer-encoding'] && /^\d+$/.test(req.headers['content-length'] ?? '') && Number(req.headers['content-length']) > MAX_BODY_BYTES;
+}
 function body(req) {
-  if (!req.headers['transfer-encoding'] && /^\d+$/.test(req.headers['content-length'] ?? '') && Number(req.headers['content-length']) > MAX_BODY_BYTES) {
+  if (isOversizedDeclaredBody(req)) {
     req.resume();
     return Promise.reject(Object.assign(new Error(),{status:413}));
   }
@@ -111,10 +114,11 @@ export function makeServer({store,config,token,log=()=>{}}) {
         res.setHeader('WWW-Authenticate','Bearer realm="alert-lab"');
         return send(401,{error:'Unauthorized'});
       }
-      const isWebhook=req.method==='POST'&&url.pathname==='/v1/webhooks/alertmanager';
-      if(isWebhook&&!/^application\/json(?:;|$)/i.test(req.headers['content-type']??''))return send(415,{error:'Expected application/json'});
-      if(expectContinue)res.writeContinue();
-      if(isWebhook) {
+      if(req.method==='POST'&&url.pathname==='/v1/webhooks/alertmanager') {
+        if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']??''))return send(415,{error:'Expected application/json'});
+        if(isOversizedDeclaredBody(req)){req.resume();return send(413,{error:'Invalid or incomplete webhook batch'});}
+        // Only invite the body upload after target, Content-Type, and declared Content-Length pass.
+        if(expectContinue)res.writeContinue();
         let alerts;try{alerts=validateWebhook(await body(req));}catch(error){return send(error.status??400,{error:'Invalid or incomplete webhook batch'});}
         try {return send(202,{mode:'shadow',...store.ingest(alerts,config.selector,Date.now())});}
         catch (error) {
