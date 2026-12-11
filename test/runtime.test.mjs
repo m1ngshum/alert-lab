@@ -909,6 +909,55 @@ test('HTTP authenticates and validates Expect: 100-continue before calling write
     assert.equal(badHost.responses[0].headers.connection,'close');
     assert.deepEqual(badHost.responses[0].body,{error:'Invalid host header'});
 
+    const oversizedDeclared=await sendRawSequence(
+      port,
+      `POST /v1/webhooks/alertmanager HTTP/1.1\r\nHost: localhost\r\n${auth}Expect: 100-continue\r\nContent-Type: application/json\r\nContent-Length: 1048577\r\n\r\n`,
+      healthz
+    );
+    assert.equal(oversizedDeclared.timedOut,false);
+    assert.deepEqual(oversizedDeclared.responses.map(r=>r.status),[413]);
+    assert.equal(oversizedDeclared.responses[0].headers.connection,'close');
+    assert.equal(oversizedDeclared.responses[0].headers['x-content-type-options'],'nosniff');
+    assert.deepEqual(oversizedDeclared.responses[0].body,{error:'Invalid or incomplete webhook batch'});
+
+    for (const [name,rawRequest,expectedStatus] of [
+      ['404 unknown path',`POST /unknown HTTP/1.1\r\nHost: localhost\r\n${auth}Expect: 100-continue\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n`,404],
+      ['404 wrong method',`PUT /v1/webhooks/alertmanager HTTP/1.1\r\nHost: localhost\r\n${auth}Expect: 100-continue\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n`,404],
+      ['200 GET with unread body',`GET /v1/episodes HTTP/1.1\r\nHost: localhost\r\n${auth}Expect: 100-continue\r\nContent-Length: 100\r\n\r\n`,200],
+      ['200 GET without body',`GET /v1/episodes HTTP/1.1\r\nHost: localhost\r\n${auth}Expect: 100-continue\r\n\r\n`,200],
+    ]) {
+      const result=await sendRawSequence(port,rawRequest,healthz);
+      assert.equal(result.timedOut,false,name);
+      assert.deepEqual(result.responses.map(r=>r.status),[expectedStatus],name);
+      assert.equal(result.responses[0].headers.connection,'close',name);
+    }
+
+    const exactPayload=batch(alert('firing','100c000000000002'));
+    exactPayload.alerts[0].annotations={pad:''};
+    exactPayload.alerts[0].annotations.pad='a'.repeat(1048576-Buffer.byteLength(JSON.stringify(exactPayload)));
+    const exactBody=JSON.stringify(exactPayload);
+    assert.equal(Buffer.byteLength(exactBody),1048576);
+    const exactAccepted=await sendRawSequence(
+      port,
+      `POST /v1/webhooks/alertmanager HTTP/1.1\r\nHost: localhost\r\n${auth}Expect: 100-continue\r\nContent-Type: application/json\r\nContent-Length: 1048576\r\n\r\n`,
+      `${exactBody}${healthz}`
+    );
+    assert.equal(exactAccepted.timedOut,false);
+    assert.deepEqual(exactAccepted.responses.map(r=>r.status),[100,202,200]);
+    assert.equal(exactAccepted.responses[1].body.accepted,1);
+    assert.equal(exactAccepted.responses[1].headers.connection,'keep-alive');
+    assert.deepEqual(exactAccepted.responses[2].body,{status:'ok'});
+
+    const oversizedChunked=await sendRawSequence(
+      port,
+      `POST /v1/webhooks/alertmanager HTTP/1.1\r\nHost: localhost\r\n${auth}Expect: 100-continue\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n`,
+      `100001\r\n${'x'.repeat(1048577)}\r\n${healthz}`
+    );
+    assert.equal(oversizedChunked.timedOut,false);
+    assert.deepEqual(oversizedChunked.responses.map(r=>r.status),[100,413]);
+    assert.equal(oversizedChunked.responses[1].headers.connection,'close');
+    assert.deepEqual(oversizedChunked.responses[1].body,{error:'Invalid or incomplete webhook batch'});
+
     const validBody=JSON.stringify(batch(alert('firing','100c000000000001')));
     const accepted=await sendRawSequence(
       port,
@@ -932,7 +981,7 @@ test('HTTP authenticates and validates Expect: 100-continue before calling write
     assert.deepEqual(invalidJson.responses[1].body,{error:'Invalid or incomplete webhook batch'});
     assert.deepEqual(invalidJson.responses[2].body,{status:'ok'});
 
-    assert.equal(store.list(0,100).length,1);
+    assert.equal(store.list(0,100).length,2);
     assert.deepEqual(logs,[]);
   } finally {
     server.closeAllConnections();
