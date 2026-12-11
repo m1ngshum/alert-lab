@@ -290,6 +290,7 @@ test('retained database refuses an evidence configuration change while an episod
 test('durable dedup, bounded rechecks, resolution precedence and retention',()=>{
   const dir=mkdtempSync(join(tmpdir(),'alert-store-')),path=join(dir,'state.db');let store=openStore(path),now=1000;
   try {
+    assert.equal(store.db.pragma('trusted_schema',{simple:true}),0);
     assert.equal(store.ingest(normalized(alert()),config.selector,now).accepted,1);
     assert.equal(store.ingest(normalized(alert()),config.selector,now).duplicates,1);
     const id=normalized(alert())[0].id;
@@ -298,6 +299,7 @@ test('durable dedup, bounded rechecks, resolution precedence and retention',()=>
       assert.equal(store.complete(due,{evidence:{...presets[0].data,rechecks},errors:[]},now),true);
       assert.equal(store.complete(due,{evidence:presets[0].data,errors:[]},now),false);
       store.close();store=openStore(path);now+=300000;
+      assert.equal(store.db.pragma('trusted_schema',{simple:true}),0);
     }
     assert.equal(store.due(now),undefined);const detail=store.detail(id);assert.equal(detail.decisions.length,3);assert.equal(detail.decisions.at(-1).decision.kind,'review');assert.equal(detail.labels.private,undefined);assert.ok(!JSON.stringify(detail).includes('DO_NOT_STORE'));
     const suite={schemaVersion:1,cases:[{id,steps:detail.decisions.map(d=>({evidence:d.evidence,expectedKind:d.decision.kind}))}]};assert.equal(replay(suite).totals.failed,0);

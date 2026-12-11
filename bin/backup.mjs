@@ -15,6 +15,7 @@ try{
   await writeFile(temporary,'',{flag:'wx',mode:0o600});
   const db=new Database(source,{readonly:true,fileMustExist:true});
   try {
+    db.pragma('trusted_schema = OFF');
     // SQLite can open a temporary URI even with fileMustExist set.
     if (!db.pragma('database_list').find(row=>row.name==='main')?.file) {
       throw new Error('Backup source must be an on-disk SQLite database.');
