@@ -5,6 +5,8 @@ let result=run('lint','charts/alert-lab','--set','credentials.existingSecret=tes
 result=run('template','alert-lab','charts/alert-lab','--set','credentials.existingSecret=test-only');assert.equal(result.status,0,result.stderr);
 for(const text of ['automountServiceAccountToken: false','readOnlyRootFilesystem: true','type: Recreate','helm.sh/resource-policy: keep','fsGroup: 1000'])assert.ok(result.stdout.includes(text));
 assert.ok(!/kind: (ClusterRole|RoleBinding|Ingress)/.test(result.stdout));
+assert.match(result.stdout,/^            - \{name: tmp, mountPath: \/tmp\}$/m);
+assert.match(result.stdout,/^        - name: tmp\n          emptyDir:\n            sizeLimit: 64Mi$/m);
 assert.match(result.stdout,/^        - name: auth\n          secret:\n            defaultMode: 288(?: #[^\n]*)?\n            secretName: "test-only"$/m);
 assert.doesNotMatch(result.stdout,/^        - name: prometheus-auth$/m);
 result=run('template','alert-lab','charts/alert-lab',

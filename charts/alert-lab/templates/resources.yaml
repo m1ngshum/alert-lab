@@ -125,7 +125,8 @@ spec:
           persistentVolumeClaim:
             claimName: {{ default (printf "%s-data" .Release.Name) .Values.persistence.existingClaim | quote }}
         - name: tmp
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 64Mi
         {{- if .Values.prometheusCredentials.existingSecret }}
         - name: prometheus-auth
           secret:
