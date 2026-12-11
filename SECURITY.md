@@ -100,4 +100,6 @@ On `main` (prepared `0.1.7`, not yet published; `v0.1.4` remains the latest publ
 - **Debian 13 runtime packages:** `runtime/debian.json` and `scripts/runtime-libraries.py` stage the checksum-pinned Debian 13 security update `libc6` `2.41-12+deb13u6` (`amd64`/`arm64`) alongside `gcr.io/distroless/base-nossl-debian13:nonroot` and GCC runtime packages pinned at `14.2.0-19`. (`v0.1.4` shipped `libc6` `2.41-12+deb13u4` and custom Node `26.13.0`.)
 - **HTTP/demo headers:** `netlify.toml` matches `server/http.mjs` and `web/index.html` with `form-action 'none'`, `script-src 'self'`, and `style-src 'self'`.
 
-Per-architecture CI Trivy scans passed on `main` at `8eb3b8b87d8f2307d7972fd08f549bd51a3ca685`; the retained release inventories (`scan-amd64.json`, `scan-arm64.json`, `security-amd64.md`, `security-arm64.md`) for a `0.1.7` release remain gated by the `release` workflow and protected environment approval.
+Per-architecture CI Trivy scans passed on `main` at `8eb3b8b87d8f2307d7972fd08f549bd51a3ca685`.
+
+In the [release workflow](.github/workflows/release.yml), the native `verify-images` jobs create, attest and upload `scan-amd64.json`, `scan-arm64.json`, `security-amd64.md` and `security-arm64.md` as workflow artifacts before protected environment approval. Reviewers can inspect those artifacts while `publish` waits for approval. Once approved, `publish` verifies the attestations and rescans the exact native images before publishing the release assets, including the retained scan JSON and security reports.

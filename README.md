@@ -33,9 +33,11 @@ The isolated [remote MCP service and plugin package](mcp/README.md) replay suppl
 
 The [roadmap](ROADMAP.md) tracks source/release automation, monitoring, capacity, recovery and a host pilot. The public MCP Worker has a separate [operations runbook](mcp/OPERATIONS.md); SQLite/Helm instructions below apply only to the internal service.
 
-Before upgrading, resolve all firing episodes under the previous version and verify a pre-upgrade backup. See [upgrade and rollback](OPERATIONS.md#upgrade-rollback-and-uninstall) and the release’s per-architecture security reports.
-
 The latest published OCI image is `ghcr.io/m1ngshum/alert-lab:0.1.4` (Linux amd64/arm64), and the latest published chart is `oci://ghcr.io/m1ngshum/charts/alert-lab`, version `0.1.4` (see [GitHub Releases](https://github.com/m1ngshum/alert-lab/releases); `0.1.7` is prepared on `main` and not yet published). Pin the image digest from the release for reproducible installations.
+
+For the v0.1.4 install below, use the tagged [evidence configuration](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/README.md#evidence-configuration), [backup](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/OPERATIONS.md#backup), and [upgrade and rollback](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/OPERATIONS.md#upgrade-rollback-and-uninstall) instructions. Before upgrading, resolve all firing episodes under the previous version, verify a pre-upgrade backup, and review the release’s per-architecture security reports.
+
+The v0.1.4 backup command opens the final path on the PVC before copying. Wait for the command to succeed before exporting the file, since an interrupted backup can leave an incomplete file at that path. The [main runbook](OPERATIONS.md#backup) describes atomic publication of the completed on-volume backup.
 
 Create a namespace and an existing Secret using a token file containing at least 32 random non-whitespace characters. Do not place tokens in Helm values or command-line literals:
 
@@ -94,7 +96,7 @@ One deployment has one exact-match alert-label selector and one fixed Prometheus
 
 Query results must contain one finite scalar or one instant-vector float sample with a decimal value. Histograms and responses with warnings or info annotations are rejected. `freshnessQuery` returns **source data age in seconds**. Account for original samples when using aggregations/recording rules; their evaluation timestamp alone does not establish freshness. Negative age, old data, ambiguity, failure or missing mappings remain unknown and require review. Requests have individual timeouts, a total collection budget and response-size limits; redirects are rejected and TLS validation stays enabled.
 
-If a proxy sits in front of Prometheus, allow form-encoded `POST` requests to `/api/v1/query` under the configured base URL. The collector sends expressions in the request body to avoid URL length limits.
+If a proxy sits in front of Prometheus, allow the request method your version uses for `/api/v1/query` under the configured base URL. The published v0.1.4 collector uses `GET` with the expression in the `query` URL parameter. The collector on `main` uses form-encoded `POST` with the expression in the request body to avoid URL length limits.
 
 Numeric fields: `rate`, `success`, `cpu`, `memory` are percentages (0–100); `latency` is p95 milliseconds (0–10,000). Boolean fields: `logs`, `samples`, `metrics`, `journeys` accept 0/1. Categorical fields require an explicit `values` map, such as `{"0":"unknown","1":"suspicious","2":"confirmed"}` for `security`. Supported categories are visible in the playground. `consistency` is `consistent` or `conflicting`. The service supplies the recheck count and policy-only classifier gate internally; no inference occurs.
 
