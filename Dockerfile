@@ -16,8 +16,10 @@ COPY scripts/runtime-libraries.py runtime/debian.json /build/
 RUN python3 /build/runtime-libraries.py
 COPY test/node-zlib.c scripts/check-node.py /build/
 RUN python3 /build/check-node.py
-RUN npm install --global npm@12.2.2
 WORKDIR /app
+COPY tools.lock.json ./
+COPY scripts/bootstrap-npm.py ./scripts/
+RUN python3 scripts/bootstrap-npm.py
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY server ./server
@@ -27,7 +29,6 @@ COPY test/*.test.mjs ./test/
 COPY examples/dogfood ./examples/dogfood
 COPY examples/alertmanager-shadow.yml ./examples/
 COPY scripts/release-guard.mjs scripts/node-sbom.py ./scripts/
-COPY tools.lock.json ./
 COPY runtime/node-source.json ./runtime/
 COPY patches/node-zlib.patch ./patches/
 RUN /build/patched-node --test test/*.test.mjs
