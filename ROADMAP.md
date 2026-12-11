@@ -1,12 +1,13 @@
 # Alert Lab roadmap
 
-Status reviewed 15 November 2026. This roadmap separates delivered behavior from future work; it does not authorize implementation, paid API calls, merges, deployments or releases. Owner: m1ngshum.
+Status reviewed 9 December 2026. This roadmap separates delivered behavior from future work; it does not authorize implementation, paid API calls, merges, deployments or releases. Owner: m1ngshum.
 
 ## Delivered baseline
 
 - Public synthetic browser-local playground with five scenarios, deterministic policy, JSON import and replay/export; CLI shares the policy and replay schema.
-- Released v0.1.3 Alertmanager/Prometheus shadow service, SQLite durability, bounded five-minute rechecks, container and Helm artifacts for Linux amd64/arm64. Residual image findings are disclosed in SECURITY.md; it is not a zero-vulnerability release.
-- Isolated full-VM dogfood UI: timeline/countdown, one-click exercise, history, side-by-side changes and numeric deltas, JSON/Markdown/ZIP reports. The committed launcher still pins v0.1.2; a separately upgraded local lab does not change that default.
+- Published `v0.1.4` internal Alertmanager/Prometheus shadow service (20 November 2026: `better-sqlite3` 13.2.0 / SQLite 3.54.1, nanosecond alert start times / schema 3, evidence configuration binding across restarts, bounded shadow-route guidance/regression), SQLite durability, bounded five-minute rechecks, container and Helm artifacts for Linux amd64/arm64. Residual image findings are disclosed in SECURITY.md and release inventories; it is not a zero-vulnerability release.
+- Subsequent maintenance on `main` (prepared `0.1.7`: HTTP, Prometheus, SQLite, Helm, and Netlify CSP hardening, Node `26.13.1` custom runtime backport, and Debian 13 `libc6` `2.41-12+deb13u6`) has passed `main` CI, while `v0.1.5` failed, `v0.1.6` is waiting on the `release` environment, and `v0.1.7` is pending behind `v0.1.6` (none of `v0.1.5`–`v0.1.7` are published).
+- Isolated full-VM dogfood UI: timeline/countdown, one-click exercise, history, side-by-side changes and numeric deltas, JSON/Markdown/ZIP reports, plus episode cursor pagination (`--cursor`). The committed launcher still pins `v0.1.2`; a separately upgraded local lab does not change that default.
 - Homepage links to the public playground. No production alert-accuracy or paging-reduction claim is established.
 
 ## Next: optional decision model
@@ -20,8 +21,8 @@ Selected direction: **Jev through OpenRouter, off by default**, used at the exis
 
 ## Parallel follow-ups
 
-- Reconcile the committed dogfood launcher/README/chart/image pins with v0.1.3 in a separate tested change; do not silently substitute a local upgrade for a repository default.
-- Review the open base-image update with fresh, unsuppressed scans and both-architecture validation. Previously dated vulnerability counts are not a current scan.
+- Reconcile the committed dogfood launcher/README/chart/image pins with the latest published release in a separate tested change (PR #25 for `v0.1.3` has merge conflicts and PR #32 for `v0.1.4` remains on hold); do not silently substitute a local upgrade for a repository default.
+- Review pending base-image and GCC runtime package maintenance with fresh, unsuppressed scans and both-architecture validation. Previously dated vulnerability counts are not a current scan.
 - Reconcile the separate uncommitted Alert Evidence Review MCP/plugin implementation before source publication. Its recorded deployment and unsubmitted directory status are detailed in the [public MCP track](#public-mcp-track) below; it is separate from the internal Jev proposal.
 - After a useful synthetic model evaluation, prepare a short demo and reproducible engineering post. Never claim measured incident improvement without labeled historical/shadow evaluation. External posts need explicit authorization.
 
@@ -29,13 +30,13 @@ GPT Decisions, other providers, operator/CRDs, Terraform/CDK, automatic remediat
 
 ## Public MCP track
 
-Planning baseline: 15 November 2026. Owner: m1ngshum. This roadmap covers the internal shadow service, public synthetic playground and isolated Alert Evidence Review MCP plugin. They share a reference policy, not a deployment or release version.
+Planning baseline: 9 December 2026 (MCP deployment and portal evidence remain at the dated 13–15 November 2026 record). Owner: m1ngshum. This roadmap covers the internal shadow service, public synthetic playground and isolated Alert Evidence Review MCP plugin. They share a reference policy, not a deployment or release version.
 
 The private Alert Lab Delivery Project tracks live status, blockers, acceptance evidence and dependencies. Private planning issues are the execution record; this file is the public-safe milestone map. Roadmap inclusion does not authorize deployment, spending, merge or submission.
 
 ### MCP recorded baseline
 
-- The internal service and OCI chart have a documented v0.1.3 release. Their database, credentials, Prometheus collection and backup procedure do not apply to the public Worker.
+- The internal service and OCI chart have a published `v0.1.4` release (with `v0.1.7` prepared on `main` and pending release). Their database, credentials, Prometheus collection and backup procedure do not apply to the public Worker.
 - Alert Evidence Review 0.1.0 was deployed to staging and production. Recorded 13–14 November checks include matching source receipts and seven passing synthetic SDK checks per environment. These are dated evidence, not continuous health or capacity assurance.
 - The plugin draft's metadata, skill and MCP scans passed on 14 November. The owner chose **ready without submitting**. No legal submission attestations were accepted; no review or publication is claimed.
 - The 14 November focused source/configuration review, including Astra, found no confirmed reachable vulnerability. That pass did not establish current live configuration parity, provider retention, adversarial-load resilience or native host behavior.
