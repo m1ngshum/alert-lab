@@ -6,6 +6,8 @@ Alert Lab is a single-replica shadow service. Keep primary paging unchanged. Kee
 
 The service defaults to `/data/alert-lab.db`. If you set `DB_PATH`, use a path on persistent storage. With `SQLITE_USE_URI=1`, a `file:` URI must refer to an existing writable database file. Blank paths, `:memory:`, and URIs that open temporary databases fail startup before the service accepts alerts.
 
+The service connection and the read-only backup source connection disable SQLite trusted schemas. This restricts which SQL functions and virtual tables database schema objects can invoke. Existing Alert Lab databases and backups use the same on-disk format.
+
 ## Backup
 
 The image includes an online SQLite backup command. Run it within the pod, choosing a new path on the writable PVC:

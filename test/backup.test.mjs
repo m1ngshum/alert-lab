@@ -23,7 +23,17 @@ function fixture(t) {
 
 test('backup publishes a private snapshot and preserves an existing destination',t=>{
   const {dir,env,target,source}=fixture(t);
-  const run=()=>spawnSync(process.execPath,[cli,target],{env,encoding:'utf8'});
+  const preload=new URL('data:text/javascript,'+encodeURIComponent(`
+    import assert from 'node:assert/strict';
+    import {createRequire} from 'node:module';
+    const Database=createRequire(process.argv[1])('better-sqlite3');
+    const backup=Database.prototype.backup;
+    Database.prototype.backup=function(...args){
+      assert.equal(this.pragma('trusted_schema',{simple:true}),0);
+      return backup.apply(this,args);
+    };
+  `));
+  const run=()=>spawnSync(process.execPath,['--import',preload.href,cli,target],{env,encoding:'utf8'});
   const first=run();
   assert.equal(first.status,0,first.stderr);
   assert.equal(statSync(target).mode&0o777,0o600);
