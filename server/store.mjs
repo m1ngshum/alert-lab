@@ -46,6 +46,7 @@ export function openStore(path) {
     catch (error) {if (error.code!=='EEXIST') throw error;}
   }
   const db=new Database(filename,{fileMustExist:persistent});
+  db.pragma('trusted_schema = OFF');
   // Let SQLite resolve URI paths and options. Temporary main databases have no filename.
   if (uri && !db.pragma('database_list').find(row=>row.name==='main')?.file) {
     db.close();
