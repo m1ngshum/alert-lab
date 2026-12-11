@@ -8,6 +8,43 @@ The service defaults to `/data/alert-lab.db`. If you set `DB_PATH`, use a path o
 
 The service connection and the read-only backup source connection disable SQLite trusted schemas. This restricts which SQL functions and virtual tables database schema objects can invoke. Existing Alert Lab databases and backups use the same on-disk format.
 
+## Pod network isolation
+
+Set `networkPolicy.enabled: true` to isolate the Alert Lab pods for both ingress and egress. The chart defaults to leaving network access to the cluster's existing policies. When enabled, empty rule lists allow no traffic in their respective direction through this policy. An empty rule object (`{}`) allows all traffic in that direction. Other policies that select the same pods can grant additional access. Enforcement requires a network plugin that supports [Kubernetes NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/).
+
+The chart accepts Kubernetes ingress and egress rules. For example, with Alertmanager and Prometheus in the `monitoring` namespace and CoreDNS in `kube-system`:
+
+```yaml
+networkPolicy:
+  enabled: true
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: monitoring}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: alertmanager}
+      ports:
+        - {protocol: TCP, port: 8080}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: monitoring}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: prometheus}
+      ports:
+        - {protocol: TCP, port: 9090}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+```
+
+Match the actual labels and ports for DNS (including NodeLocal DNS if used), Prometheus, Alertmanager, and any clients that need the API or UI. The policy applies to the whole TCP service port, so keep application authentication in place. On your cluster, verify an authenticated shadow webhook, a Prometheus evidence query, and denial from an unlisted peer before relying on the policy.
+
 ## Backup
 
 The image includes an online SQLite backup command. Run it within the pod, choosing a new path on the writable PVC:
