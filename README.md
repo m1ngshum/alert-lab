@@ -106,6 +106,8 @@ Do not configure constant healthy evidence in real deployments. An available met
 
 `POST /v1/webhooks/alertmanager` accepts complete v4 batches of 1–100 alerts, up to 1 MiB. Accepted state and pending work are committed before HTTP 202. Invalid/truncated batches fail validation; storage failure or capacity exhaustion returns 503 so Alertmanager can retry.
 
+[Alertmanager v0.34.2](https://github.com/prometheus/alertmanager/blob/v0.34.2/notify/webhook/webhook.go) sends `"truncatedAlerts": 0` for a complete batch. On `main`, an explicit `null`, nonnumeric or nonzero count returns HTTP 400 without storing any alerts. The receiver still accepts an omitted count for compatibility.
+
 All `/v1/` endpoints require `Authorization: Bearer <token>`:
 
 | Endpoint | Result |

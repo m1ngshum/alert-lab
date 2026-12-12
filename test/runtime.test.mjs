@@ -539,6 +539,9 @@ test('HTTP auth, grouped delivery, pagination, export and storage errors',async(
       assert.equal(response.headers.get('www-authenticate'),'Bearer realm="alert-lab"');
     }
     assert.equal((await fetch(episodes,{headers:{Authorization:`bEaReR  ${token}`}})).status,200);
+    const incomplete={...batch(alert(),alert('firing','fedcba9876543210')),truncatedAlerts:null};
+    assert.equal((await fetch(base+'/v1/webhooks/alertmanager',{method:'POST',headers,body:JSON.stringify(incomplete)})).status,400);
+    assert.deepEqual(store.list(0,100),[]);
     assert.equal((await fetch(base+'/v1/webhooks/alertmanager',{method:'POST',headers,body:JSON.stringify(batch(alert(),alert('firing','fedcba9876543210')))})).status,202);
     const response=await fetch(base+'/v1/episodes?limit=1',{headers});const page=await response.json();assert.equal(page.items.length,1);assert.ok(page.nextCursor);
     assert.equal((await (await fetch(base+'/v1/episodes?cursor='+page.nextCursor,{headers})).json()).items.length,1);
