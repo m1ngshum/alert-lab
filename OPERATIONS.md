@@ -68,6 +68,8 @@ pod="$(kubectl -n alert-lab get pod -l app.kubernetes.io/instance=alert-lab -o j
 kubectl -n alert-lab exec "$pod" -- node bin/backup.mjs /data/backup.db
 ```
 
+With `SQLITE_USE_URI=1`, the backup command on `main` accepts the service's existing `DB_PATH`, including `file:/data/alert-lab.db?mode=rw`. It opens the source read-only using `mode=ro` because [SQLite URI access modes](https://www.sqlite.org/c3ref/open.html) cannot grant more access than the connection flags allow. A missing source still fails the backup.
+
 After the backup command succeeds, download from the same pod. The local filesystem must support hard links.
 
 ```sh
