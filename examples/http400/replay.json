@@ -1,0 +1,105 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "id": "A",
+      "steps": [
+        {
+          "evidence": {
+            "rate": 48,
+            "success": 99.9,
+            "latency": 250,
+            "cpu": 35,
+            "memory": 46,
+            "rejection": "expected",
+            "downstream": "healthy",
+            "security": "none",
+            "classifier": "normal",
+            "consistency": "consistent",
+            "samples": true,
+            "logs": true,
+            "metrics": true,
+            "journeys": true,
+            "rechecks": 0
+          },
+          "expectedKind": "observe"
+        }
+      ]
+    },
+    {
+      "id": "B",
+      "steps": [
+        {
+          "evidence": {
+            "rate": 48,
+            "success": 96,
+            "latency": 250,
+            "cpu": 35,
+            "memory": 46,
+            "rejection": "expected",
+            "downstream": "healthy",
+            "security": "none",
+            "classifier": "normal",
+            "consistency": "consistent",
+            "samples": true,
+            "logs": false,
+            "metrics": true,
+            "journeys": true,
+            "rechecks": 0
+          },
+          "expectedKind": "page"
+        }
+      ]
+    },
+    {
+      "id": "C",
+      "steps": [
+        {
+          "evidence": {
+            "rate": 48,
+            "success": 99.9,
+            "latency": 250,
+            "cpu": 35,
+            "memory": 46,
+            "rejection": "expected",
+            "downstream": "healthy",
+            "security": "none",
+            "classifier": "normal",
+            "consistency": "consistent",
+            "samples": true,
+            "logs": true,
+            "metrics": true,
+            "journeys": false,
+            "rechecks": 0
+          },
+          "expectedKind": "review"
+        }
+      ]
+    },
+    {
+      "id": "D",
+      "steps": [
+        {
+          "evidence": {
+            "rate": 48,
+            "success": 99.9,
+            "latency": 250,
+            "cpu": 35,
+            "memory": 46,
+            "rejection": "expected",
+            "downstream": "healthy",
+            "security": "suspicious",
+            "classifier": "normal",
+            "consistency": "consistent",
+            "samples": true,
+            "logs": true,
+            "metrics": true,
+            "journeys": true,
+            "rechecks": 0
+          },
+          "expectedKind": "security"
+        }
+      ]
+    }
+  ]
+}
