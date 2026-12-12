@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Alert Lab dogfood</title>
+<link rel="stylesheet" href="/styles.css">
+<h1>Alert Lab dogfood</h1>
+<p>Synthetic traffic only. Real five-minute rechecks; keep a spike for ten minutes to see bounded human review.</p>
+<label>Sandbox token <input id="token" type="password" autocomplete="off"></label>
+<p class="controls">
+  <button data-scenario="baseline" disabled>Baseline</button>
+  <button data-scenario="spike" disabled>Spike</button>
+  <button data-scenario="recovery" disabled>Recovery</button>
+  <button id="refresh" disabled>Refresh episodes</button>
+  <button id="more" disabled>Load more episodes</button>
+</p>
+<label class="watch"><input id="auto" type="checkbox" checked> Auto-refresh every 5 seconds</label>
+<p id="live">Waiting for a sandbox token. Polling pauses while this page is hidden.</p>
+<label>Episode <select id="episode" disabled><option value="">Refresh episodes to choose one</option></select></label>
+<p class="controls">
+  <button id="replay" disabled>Run replay</button>
+  <button id="evidence" disabled>Evidence JSON</button>
+  <button id="json" disabled>Report JSON</button>
+  <button id="markdown" disabled>Report Markdown</button>
+</p>
+<p>Evidence JSON can be imported into the playground. Reports contain ordered actual/expected outcomes and the policy version. Replay does not change the episode or schedule work.</p>
+<p id="status" role="status" aria-live="polite">Loading controls…</p>
+<details id="history-panel">
+<summary>Exercise history</summary>
+<p>Persisted episodes, including manual spikes. Resolved episodes are retained for seven days after source resolution; unresolved episodes remain. The service does not distinguish one-click runs. Newest loaded episodes appear first; use Load more episodes or auto-refresh to load further pages. Open a run for its current source status and recorded decisions.</p>
+<p id="history-state">Enter the sandbox token to load history.</p>
+<button id="compare" disabled>Compare latest two episodes</button>
+<label class="watch"><input id="changes-only" type="checkbox" disabled> Changes only</label>
+<p class="controls"><button id="comparison-json" disabled>Download changes JSON</button><button id="comparison-markdown" disabled>Download changes Markdown</button><button id="comparison-zip" disabled>Download changes ZIP</button></p>
+<p>Comparison downloads always include only changed fields from the loaded snapshot, even when Changes only is off. JSON preserves raw values, missing/null distinctions and numeric deltas; Markdown uses the displayed rounded deltas. The ZIP contains comparison.json and comparison.md, identical to the individual downloads. These are comparison reports, not replay inputs.</p>
+<p>Numeric deltas are latest minus previous in the original units, rounded to six significant digits; ≈ marks rounding. Missing, unknown and non-numeric values have no delta.</p>
+<p id="comparison-state" role="status">Compare evidence and recorded decisions without starting a spike.</p>
+<div id="comparison" role="region" aria-label="Episode comparison tables" tabindex="0"></div>
+<ul id="history" aria-label="Past exercise episodes"></ul>
+</details>
+<h2>Ten-minute exercise</h2>
+<p class="controls"><button id="auto-run" disabled>Start ten-minute exercise</button><button id="cancel-run" disabled>Cancel and recover</button></p>
+<p id="run-status" role="status">Starts a fresh spike, waits for both recorded rechecks and human review, recovers, then downloads a ZIP containing JSON and Markdown reports. Keep this page open and visible. Prior episodes must be resolved.</p>
+<p>The ZIP contains replay.json and replay.md. If your browser blocks its download, use Report JSON and Report Markdown after completion. Closing this page stops automation; it does not recover the workload.</p>
+<label for="exercise">Recorded recheck progress</label>
+<progress id="exercise" max="2" value="0" aria-describedby="exercise-state"></progress>
+<p id="exercise-state">Select an episode to watch its two rechecks.</p>
+<p id="countdown" role="timer" aria-live="off">No recheck countdown.</p>
+<p>Initial observation → first recheck → second recheck / human review. Each recheck waits five real minutes. Progress advances only when decisions are recorded.</p>
+<h2>Live timeline</h2>
+<ol id="timeline" aria-label="Live episode timeline"></ol>
+<h2>Replay results</h2>
+<ol id="steps" aria-label="Ordered replay steps"></ol>
+<script type="module" src="/app.js"></script>
+</html>

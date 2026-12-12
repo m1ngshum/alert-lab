@@ -1,0 +1,5 @@
+groups:
+  - name: synthetic
+    rules:
+      - alert: HighBadRequestShare
+        expr: http_400_percent > 20

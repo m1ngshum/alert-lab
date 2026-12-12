@@ -1,0 +1,52 @@
+rule_files: [rules.yml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'http_400_percent{window="A"}'
+        values: '1 2 48'
+      - series: 'http_400_percent{window="B"}'
+        values: '1 2 48'
+      - series: 'http_400_percent{window="C-missed"}'
+        values: '1 2 48'
+      - series: 'http_400_percent{window="C-stale"}'
+        values: '1 2 48'
+      - series: 'http_400_percent{window="D"}'
+        values: '1 2 48'
+      - series: 'journey_success_percent{window="A"}'
+        values: '99.9 99.9 99.9'
+      - series: 'journey_success_percent{window="B"}'
+        values: '99.9 99 96'
+      - series: 'journey_success_percent{window="C-missed"}'
+        values: '99.9 99.9 _'
+      - series: 'journey_success_percent{window="C-stale"}'
+        values: '99.9 99.9 stale'
+      - series: 'journey_success_percent{window="D"}'
+        values: '99.9 99.9 99.9'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HighBadRequestShare
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: HighBadRequestShare
+        exp_alerts:
+          - exp_labels: {window: A}
+          - exp_labels: {window: B}
+          - exp_labels: {window: C-missed}
+          - exp_labels: {window: C-stale}
+          - exp_labels: {window: D}
+    promql_expr_test:
+      - expr: time() - timestamp(journey_success_percent)
+        eval_time: 2m
+        exp_samples:
+          - {labels: '{window="A"}', value: 0}
+          - {labels: '{window="B"}', value: 0}
+          - {labels: '{window="C-missed"}', value: 60}
+          - {labels: '{window="D"}', value: 0}
+      - expr: journey_success_percent
+        eval_time: 2m
+        exp_samples:
+          - {labels: 'journey_success_percent{window="A"}', value: 99.9}
+          - {labels: 'journey_success_percent{window="B"}', value: 96}
+          - {labels: 'journey_success_percent{window="C-missed"}', value: 99.9}
+          - {labels: 'journey_success_percent{window="D"}', value: 99.9}
