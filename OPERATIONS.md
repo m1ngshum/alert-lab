@@ -68,6 +68,8 @@ pod="$(kubectl -n alert-lab get pod -l app.kubernetes.io/instance=alert-lab -o j
 kubectl -n alert-lab exec "$pod" -- node bin/backup.mjs /data/backup.db
 ```
 
+With `SQLITE_USE_URI=1`, the backup command on `main` accepts the service's existing `DB_PATH`, including `file:/data/alert-lab.db?mode=rw`. It opens the source read-only using `mode=ro` because [SQLite URI access modes](https://www.sqlite.org/c3ref/open.html) cannot grant more access than the connection flags allow. A missing source still fails the backup.
+
 After the backup command succeeds, download from the same pod. The local filesystem must support hard links.
 
 ```sh
@@ -99,7 +101,9 @@ Back up first. Review image digest, chart diff, policy version and schema compat
 
 Before upgrading from schema 1 or 2, or changing the alert selector, Prometheus URL, query mappings, or Prometheus credential, let the original deployment receive source resolutions for every firing episode. An episode may still be firing after its last policy decision. Check `source_status` on all pages of `GET /v1/episodes` and keep resolution delivery enabled.
 
-Once drained, pause delivery at the receiver boundary while keeping Alertmanager retries enabled. Confirm there are still no firing episodes and verify a final backup in the original schema before switching images. After a Prometheus Secret value change, explicitly restart the replica and verify readiness before resuming delivery. The process reads the Secret at startup and fails to start if a configured token file is blank or contains whitespace, control, or non-ASCII characters. For intentional anonymous access, omit `prometheusCredentials.existingSecret` in Helm or leave `PROMETHEUS_TOKEN_FILE` unset when running directly.
+Once drained, pause delivery at the receiver boundary while keeping Alertmanager retries enabled. Confirm there are still no firing episodes and verify a final backup in the original schema before switching images. After a Prometheus Secret value change, explicitly restart the replica and verify readiness before resuming delivery.
+
+On `main`, the service reads token files at startup and trims surrounding whitespace, including a final newline. The service token must then contain 32–512 visible ASCII characters. A configured Prometheus token must contain at least one visible ASCII character. Embedded whitespace, control characters and non-ASCII characters in either trimmed token prevent startup. For intentional anonymous access to Prometheus, omit `prometheusCredentials.existingSecret` in Helm or leave `PROMETHEUS_TOKEN_FILE` unset when running directly.
 
 If startup reports a configuration conflict, restore the previous configuration and credential so the service can resume. If an upgrade refuses to start because episodes are still firing, the database keeps its original schema version. Redeploy the previous image with its original configuration on the same PVC, resolve the firing episodes, and retry the change. If the source cannot send resolutions, retain the old database for history and start the new configuration on a separate PVC.
 

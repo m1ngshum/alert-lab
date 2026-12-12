@@ -21,19 +21,21 @@ function fixture(t) {
   return {dir,env,target:join(dir,'backup.db'),source};
 }
 
+const verifySource=new URL('data:text/javascript,'+encodeURIComponent(`
+  import assert from 'node:assert/strict';
+  import {createRequire} from 'node:module';
+  const Database=createRequire(process.argv[1])('better-sqlite3');
+  const backup=Database.prototype.backup;
+  Database.prototype.backup=function(...args){
+    assert.equal(this.readonly,true);
+    assert.equal(this.pragma('trusted_schema',{simple:true}),0);
+    return backup.apply(this,args);
+  };
+`));
+
 test('backup publishes a private snapshot and preserves an existing destination',t=>{
   const {dir,env,target,source}=fixture(t);
-  const preload=new URL('data:text/javascript,'+encodeURIComponent(`
-    import assert from 'node:assert/strict';
-    import {createRequire} from 'node:module';
-    const Database=createRequire(process.argv[1])('better-sqlite3');
-    const backup=Database.prototype.backup;
-    Database.prototype.backup=function(...args){
-      assert.equal(this.pragma('trusted_schema',{simple:true}),0);
-      return backup.apply(this,args);
-    };
-  `));
-  const run=()=>spawnSync(process.execPath,['--import',preload.href,cli,target],{env,encoding:'utf8'});
+  const run=()=>spawnSync(process.execPath,['--import',verifySource.href,cli,target],{env,encoding:'utf8'});
   const first=run();
   assert.equal(first.status,0,first.stderr);
   assert.equal(statSync(target).mode&0o777,0o600);
@@ -51,8 +53,8 @@ test('backup publishes a private snapshot and preserves an existing destination'
 
 test('backup accepts on-disk SQLite URIs and rejects temporary sources',t=>{
   const {dir,env,target}=fixture(t);
-  const run=DB_PATH=>spawnSync(process.execPath,[cli,target],{
-    env:{...env,SQLITE_USE_URI:'1',DB_PATH},encoding:'utf8'
+  const run=DB_PATH=>spawnSync(process.execPath,['--import',verifySource.href,cli,target],{
+    cwd:dir,env:{...env,SQLITE_USE_URI:'1',DB_PATH},encoding:'utf8'
   });
   for(const uri of ['file:', 'file:%3Amemory%3A', 'file:volatile?mode=memory']) {
     const backup=run(uri);
@@ -62,12 +64,18 @@ test('backup accepts on-disk SQLite URIs and rejects temporary sources',t=>{
     assert.equal(existsSync(target),false);
     assert.equal(readdirSync(dir).some(name=>name.startsWith('.alert-lab-backup-')),false);
   }
-  const backup=run(`${pathToFileURL(env.DB_PATH).href}?mode=ro`);
-  assert.ifError(backup.error);
-  assert.equal(backup.status,0,backup.stderr);
-  const snapshot=new Database(target,{readonly:true,fileMustExist:true});
-  try {assert.deepEqual(snapshot.prepare('SELECT value FROM evidence').pluck().all(),['synthetic']);}
-  finally {snapshot.close();}
+  assert.equal(run('file:missing.db?mode=rw').status,1);
+  assert.equal(existsSync(join(dir,'missing.db')),false);
+  assert.equal(existsSync(target),false);
+  for(const uri of [`${pathToFileURL(env.DB_PATH).href}?mode=ro`,'file:source.db?cache=private&mode=rw','file:source.db?mode=r%77&cache=private']){
+    const backup=run(uri);
+    assert.ifError(backup.error);
+    assert.equal(backup.status,0,backup.stderr);
+    const snapshot=new Database(target,{readonly:true,fileMustExist:true});
+    try {assert.deepEqual(snapshot.prepare('SELECT value FROM evidence').pluck().all(),['synthetic']);}
+    finally {snapshot.close();}
+    rmSync(target);
+  }
 });
 
 test('interrupting the copy leaves the requested backup path absent',{timeout:10000},async t=>{

@@ -39,7 +39,7 @@ For the v0.1.4 install below, use the tagged [evidence configuration](https://gi
 
 The v0.1.4 backup command opens the final path on the PVC before copying. Wait for the command to succeed before exporting the file, since an interrupted backup can leave an incomplete file at that path. The [main runbook](OPERATIONS.md#backup) describes atomic publication of the completed on-volume backup.
 
-Create a namespace and an existing Secret using a token file containing at least 32 random non-whitespace characters. Do not place tokens in Helm values or command-line literals:
+Create a namespace and a Secret using a token file containing 32–512 random visible ASCII characters without spaces. Do not place tokens in Helm values or command-line literals.
 
 ```sh
 kubectl create namespace alert-lab
@@ -105,6 +105,8 @@ Do not configure constant healthy evidence in real deployments. An available met
 ## Episodes and API
 
 `POST /v1/webhooks/alertmanager` accepts complete v4 batches of 1–100 alerts, up to 1 MiB. Accepted state and pending work are committed before HTTP 202. Invalid/truncated batches fail validation; storage failure or capacity exhaustion returns 503 so Alertmanager can retry.
+
+[Alertmanager v0.34.2](https://github.com/prometheus/alertmanager/blob/v0.34.2/notify/webhook/webhook.go) sends `"truncatedAlerts": 0` for a complete batch. On `main`, an explicit `null`, nonnumeric or nonzero count returns HTTP 400 without storing any alerts. The receiver still accepts an omitted count for compatibility.
 
 All `/v1/` endpoints require `Authorization: Bearer <token>`:
 
