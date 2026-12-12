@@ -2,11 +2,19 @@
 
 This runbook covers the container/Helm deployment only. The anonymous public MCP Worker has separate [operations](mcp/OPERATIONS.md), with no SQLite database, ingestion token or Prometheus connector. See the [roadmap](ROADMAP.md) for planned work.
 
-Alert Lab is a single-replica shadow service. Keep primary paging unchanged. Keep Alertmanager shadow routes bounded to complete 1–100 alert batches (see [shadow-route configuration](README.md#bound-the-shadow-route-independently)); HTTP 400/413 responses are terminal notification failures, whereas 503 triggers sender retry. Monitor pod readiness, `storage_write_failed`/`worker_failed` events, PVC capacity and growing unresolved episodes. Logs contain event names and episode IDs, not tokens, queries or evidence. API evidence and the database can still be sensitive; apply cluster storage encryption and restricted access appropriate to your environment.
+Alert Lab is a single-replica shadow service. Keep primary paging unchanged. Monitor pod readiness, `storage_write_failed`/`worker_failed` events, PVC capacity and growing unresolved episodes. Logs contain event names and episode IDs, not tokens, queries or evidence. API evidence and the database can still be sensitive; apply cluster storage encryption and restricted access appropriate to your environment.
 
 The service defaults to `/data/alert-lab.db`. If you set `DB_PATH`, use a path on persistent storage. With `SQLITE_USE_URI=1`, a `file:` URI must refer to an existing writable database file. Blank paths, `:memory:`, and URIs that open temporary databases fail startup before the service accepts alerts.
 
 The service connection and the read-only backup source connection disable SQLite trusted schemas. This restricts which SQL functions and virtual tables database schema objects can invoke. Existing Alert Lab databases and backups use the same on-disk format.
+
+## Recover from a rejected shadow notification
+
+Alert Lab accepts complete batches of 1–100 alerts up to 1 MiB. Alertmanager's [`max_alerts`](https://github.com/prometheus/alertmanager/blob/v0.34.2/notify/webhook/webhook.go) controls truncation. It never splits a group. For a group of 101 alerts, `max_alerts: 0` sends all 101 and `max_alerts: 100` sends 100 with `truncatedAlerts: 1`. Within the body size limit, both deliveries receive HTTP 400 and write no episodes.
+
+1. Check the shadow receiver's delivery error. Alertmanager retries HTTP 503. HTTP 400 (invalid batch) and 413 (body too large) are terminal for that notification.
+2. For a group-count failure, keep `max_alerts: 0` and group by all labels with `group_by: ['...']` on the shadow child only. Follow the [primary group-key precautions](README.md#bound-the-shadow-route-independently) before changing routes. For HTTP 413, check the payload size even for a single alert.
+3. Verify firing and resolution delivery with synthetic alerts. Reconcile affected fingerprints and start times against source history across all episode pages. Earlier notifications may already have written episodes. Never clear `truncatedAlerts` to force an incomplete batch through validation.
 
 ## Restrict absolute-form HTTP requests
 
