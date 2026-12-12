@@ -3,7 +3,13 @@ import Database from 'better-sqlite3';
 import {lstatSync} from 'node:fs';
 import {chmod,link,mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {dirname,join,resolve} from 'node:path';
-const source=process.env.DB_PATH??'/data/alert-lab.db';
+let source=(process.env.DB_PATH??'/data/alert-lab.db').trim();
+if(process.env.SQLITE_USE_URI==='1'&&source.startsWith('file:')){
+  // SQLite rejects mode=rw on a read-only connection. Preserve relative paths and other URI options.
+  source=source.replace(/^([^?#]*\?)([^#]*)/,(_,prefix,query)=>prefix+query.split('&').map(option=>
+    new URLSearchParams(option).get('mode')==='rw'?'mode=ro':option
+  ).join('&'));
+}
 const target=process.argv[2];
 let staging;
 try{

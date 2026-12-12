@@ -4,11 +4,19 @@ import {queryEndpoint} from './prometheus.mjs';
 
 export const fields = ['rate','success','latency','cpu','memory','rejection','downstream','security','consistency','samples','logs','metrics','journeys'];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+function validOrigin(value) {
+  // Check the literal form before URL parsing can normalize away paths or empty userinfo.
+  return typeof value === 'string' && /^https?:\/\/(?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::\d+)?$/i.test(value) && URL.canParse(value);
+}
 export class DatabasePathError extends Error {
   constructor() {super('DB_PATH must be a filesystem path to a persistent SQLite database.');}
 }
 export function validateConfig(config) {
   if (!object(config) || !object(config.selector) || !Object.keys(config.selector).length || !Object.entries(config.selector).every(([k,v]) => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k) && typeof v === 'string' && v.length <= 200)) throw new Error('A nonempty exact-match label selector is required.');
+  const origins = config.absoluteFormOrigins;
+  if (origins !== undefined && (!Array.isArray(origins) || !origins.length || !origins.every(validOrigin))) {
+    throw new Error('absoluteFormOrigins must be a nonempty array of HTTP(S) origins without paths or wildcards.');
+  }
   if (!object(config.prometheus) || !object(config.prometheus.queries)) throw new Error('Prometheus URL and query mappings are required.');
   if (typeof config.prometheus.url !== 'string') throw new Error('Prometheus URL must be a string.');
   const url = new URL(config.prometheus.url);

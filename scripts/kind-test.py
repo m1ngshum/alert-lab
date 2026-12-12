@@ -36,7 +36,8 @@ with tempfile.TemporaryDirectory(prefix='alert-lab-kind-') as directory:
             if isinstance(value,str):queries[field]['values']={'1':value}
         values={'credentials':{'existingSecret':'alert-lab-auth'},'config':{'selector':{'alertname':'AlertLabSpike'},'prometheus':{'url':'http://prometheus:9090','queries':queries}}}
         if '@'in args.image:repository,digest=args.image.split('@',1);values['image']={'repository':repository,'digest':digest}
-        else:repository,tag=args.image.rsplit(':',1);values['image']={'repository':repository,'tag':tag}
+        # A packaged chart's default digest would otherwise take precedence over the requested tag.
+        else:repository,tag=args.image.rsplit(':',1);values['image']={'repository':repository,'tag':tag,'digest':''}
         valuesPath=directory/'values.json';valuesPath.write_text(json.dumps(values))
         helm=['helm','upgrade','--install','alert-lab',args.chart,'--kubeconfig',str(kubeconfig),'-n','alert-lab-test','-f',str(valuesPath),'--wait','--timeout','180s']
         run(helm)
@@ -77,4 +78,4 @@ with tempfile.TemporaryDirectory(prefix='alert-lab-kind-') as directory:
         print('PASS: Alertmanager → Prometheus evidence → observe → restart → bounded review; Helm upgrade retained SQLite history.')
     finally:
         if forward:forward.terminate();forward.wait()
-        subprocess.run(['kind','delete','cluster','--name',name],check=False)
+        run(['kind','delete','cluster','--name',name,'--kubeconfig',str(kubeconfig)])

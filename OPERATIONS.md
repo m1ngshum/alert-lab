@@ -1,12 +1,36 @@
 # Internal shadow-service operations
 
-This runbook covers the container/Helm deployment only. The anonymous public MCP Worker has separate [operations](mcp/OPERATIONS.md), with no SQLite database, ingestion token or Prometheus connector. See the [roadmap](ROADMAP.md) for planned work.
+This runbook covers the container and chart on `main`. For the published release, use the [v0.1.4 runbook](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/OPERATIONS.md). The [queued v0.1.7 revision](https://github.com/m1ngshum/alert-lab/tree/8eb3b8b87d8f2307d7972fd08f549bd51a3ca685) also predates the trusted-schema change, `absoluteFormOrigins`, the 64 MiB scratch limit and the optional NetworkPolicy. Check the [release and runtime boundaries](SECURITY.md#release-and-runtime-boundaries) before relying on these controls.
 
-Alert Lab is a single-replica shadow service. Keep primary paging unchanged. Keep Alertmanager shadow routes bounded to complete 1–100 alert batches (see [shadow-route configuration](README.md#bound-the-shadow-route-independently)); HTTP 400/413 responses are terminal notification failures, whereas 503 triggers sender retry. Monitor pod readiness, `storage_write_failed`/`worker_failed` events, PVC capacity and growing unresolved episodes. Logs contain event names and episode IDs, not tokens, queries or evidence. API evidence and the database can still be sensitive; apply cluster storage encryption and restricted access appropriate to your environment.
+The anonymous public MCP Worker has separate [operations](mcp/OPERATIONS.md), with no SQLite database, ingestion token or Prometheus connector. See the [roadmap](ROADMAP.md) for planned work.
+
+Alert Lab is a single-replica shadow service. Keep primary paging unchanged. Monitor pod readiness, `storage_write_failed`/`worker_failed` events, PVC capacity and growing unresolved episodes. Logs contain event names and episode IDs, not tokens, queries or evidence. API evidence and the database can still be sensitive; apply cluster storage encryption and restricted access appropriate to your environment.
 
 The service defaults to `/data/alert-lab.db`. If you set `DB_PATH`, use a path on persistent storage. With `SQLITE_USE_URI=1`, a `file:` URI must refer to an existing writable database file. Blank paths, `:memory:`, and URIs that open temporary databases fail startup before the service accepts alerts.
 
 The service connection and the read-only backup source connection disable SQLite trusted schemas. This restricts which SQL functions and virtual tables database schema objects can invoke. Existing Alert Lab databases and backups use the same on-disk format.
+
+## Recover from a rejected shadow notification
+
+Alert Lab accepts complete batches of 1–100 alerts up to 1 MiB. Alertmanager's [`max_alerts`](https://github.com/prometheus/alertmanager/blob/v0.35.1/notify/webhook/webhook.go) controls truncation. It never splits a group. For a group of 101 alerts, `max_alerts: 0` sends all 101 and `max_alerts: 100` sends 100 with `truncatedAlerts: 1`. Within the body size limit, both deliveries receive HTTP 400 and write no episodes.
+
+1. Check the shadow receiver's delivery error. Alertmanager retries HTTP 503. HTTP 400 (invalid batch) and 413 (body too large) are terminal for that notification.
+2. For a group-count failure, keep `max_alerts: 0` and group by all labels with `group_by: ['...']` on the shadow child only. Follow the [primary group-key precautions](README.md#bound-the-shadow-route-independently) before changing routes. For HTTP 413, check the payload size even for a single alert.
+3. Verify firing and resolution delivery with synthetic alerts. Reconcile affected fingerprints and start times against source history across all episode pages. Earlier notifications may already have written episodes. Never clear `truncatedAlerts` to force an incomplete batch through validation.
+
+## Restrict absolute-form HTTP requests
+
+If clients or a gateway send a full URL in the request line, set `absoluteFormOrigins` in the service JSON to list the origins this deployment serves. For example, these Helm values accept `GET http://alert-lab:8080/healthz HTTP/1.1` and reject requests for other origins.
+
+```yaml
+config:
+  absoluteFormOrigins:
+    - http://alert-lab:8080
+```
+
+Use a nonempty list of HTTP(S) origins with no trailing slash, credentials, wildcards, path, query or fragment. Invalid lists fail startup. The service compares scheme, host and effective port using [Node 26.15.0 URL origins](https://nodejs.org/download/release/v26.15.0/docs/api/url.html#urlorigin). Only list HTTPS origins behind a trusted TLS gateway that validates the original request and restricts direct access to the service.
+
+An unlisted origin receives 421 before routing, authentication or `100 Continue`. The absolute URL supplies the origin even when the required HTTP/1.1 `Host` header differs. Omitting the list preserves the existing unrestricted origin selection. Ordinary paths such as `GET /healthz` remain unchanged. If a gateway rewrites URLs to paths, enforce the origin policy there. See [RFC 9112 §3.2.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.2) and [RFC 9110 §7.4](https://www.rfc-editor.org/rfc/rfc9110.html#section-7.4), checked 12 December 2026.
 
 ## Pod network isolation
 
@@ -54,6 +78,8 @@ pod="$(kubectl -n alert-lab get pod -l app.kubernetes.io/instance=alert-lab -o j
 kubectl -n alert-lab exec "$pod" -- node bin/backup.mjs /data/backup.db
 ```
 
+With `SQLITE_USE_URI=1`, the backup command on `main` accepts the service's existing `DB_PATH`, including `file:/data/alert-lab.db?mode=rw`. It opens the source read-only using `mode=ro` because [SQLite URI access modes](https://www.sqlite.org/c3ref/open.html) cannot grant more access than the connection flags allow. A missing source still fails the backup.
+
 After the backup command succeeds, download from the same pod. The local filesystem must support hard links.
 
 ```sh
@@ -75,7 +101,10 @@ Store the backup securely off the PVC and remove the on-volume copy after verify
 
 ## Restore
 
-Stop ingestion and scale the deployment to zero. Preserve the current database and its `-wal`/`-shm` files for rollback. Restore the verified backup as `/data/alert-lab.db` using an administrative maintenance pod mounting the same PVC; ensure UID/GID 1000 ownership and mode 0600. Do not retain WAL/SHM files from the replaced database. Start one replica and verify readiness and episode history before restoring webhook delivery. Due rechecks resume from persisted state.
+1. Stop ingestion, scale the deployment to zero and wait for the pod to exit. Mount the same PVC in an administrative maintenance pod.
+2. Locate the database file the service opens. The default is `/data/alert-lab.db`. If you set `DB_PATH`, use the corresponding file on the volume. For example, with `SQLITE_USE_URI=1` and `DB_PATH=file:/data/history.db?mode=rw`, restore to `/data/history.db`. If the configured file is missing, a plain path can yield a healthy, empty database while `mode=rw` prevents startup.
+3. Move the current database and its `-wal` and `-shm` files together to a separate rollback location. Restore the verified backup at the identified path with UID/GID 1000 and mode 0600. Leave no old WAL or SHM files beside the restored database.
+4. Remove the maintenance pod and start one replica. Check readiness and compare episode IDs and source states in `GET /v1/episodes` against the backup across all pages before resuming webhook delivery. Account for startup cleanup of episodes completed more than seven days ago. Due rechecks resume from persisted state.
 
 The service rejects newer database schemas. Schema 3 marks the database as using precise timestamp identities so older writers refuse it. Advancing from schema 2 changes the SQLite version metadata without rewriting episodes or changing tables. Advancing from schema 1 also creates the evidence configuration record introduced in schema 2. Both paths preserve episode IDs, decisions, and replay.
 
@@ -85,7 +114,9 @@ Back up first. Review image digest, chart diff, policy version and schema compat
 
 Before upgrading from schema 1 or 2, or changing the alert selector, Prometheus URL, query mappings, or Prometheus credential, let the original deployment receive source resolutions for every firing episode. An episode may still be firing after its last policy decision. Check `source_status` on all pages of `GET /v1/episodes` and keep resolution delivery enabled.
 
-Once drained, pause delivery at the receiver boundary while keeping Alertmanager retries enabled. Confirm there are still no firing episodes and verify a final backup in the original schema before switching images. After a Prometheus Secret value change, explicitly restart the replica and verify readiness before resuming delivery. The process reads the Secret at startup and fails to start if a configured token file is blank or contains whitespace, control, or non-ASCII characters. For intentional anonymous access, omit `prometheusCredentials.existingSecret` in Helm or leave `PROMETHEUS_TOKEN_FILE` unset when running directly.
+Once drained, pause delivery at the receiver boundary while keeping Alertmanager retries enabled. Confirm there are still no firing episodes and verify a final backup in the original schema before switching images. After a Prometheus Secret value change, explicitly restart the replica and verify readiness before resuming delivery.
+
+On `main`, the service reads token files at startup and trims surrounding whitespace, including a final newline. The service token must then contain 32–512 visible ASCII characters. A configured Prometheus token must contain at least one visible ASCII character. Embedded whitespace, control characters and non-ASCII characters in either trimmed token prevent startup. For intentional anonymous access to Prometheus, omit `prometheusCredentials.existingSecret` in Helm or leave `PROMETHEUS_TOKEN_FILE` unset when running directly.
 
 If startup reports a configuration conflict, restore the previous configuration and credential so the service can resume. If an upgrade refuses to start because episodes are still firing, the database keeps its original schema version. Redeploy the previous image with its original configuration on the same PVC, resolve the firing episodes, and retry the change. If the source cannot send resolutions, retain the old database for history and start the new configuration on a separate PVC.
 

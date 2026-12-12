@@ -1,12 +1,12 @@
 # Alert Lab roadmap
 
-Status reviewed 9 December 2026. This roadmap separates delivered behavior from future work; it does not authorize implementation, paid API calls, merges, deployments or releases. Owner: m1ngshum.
+Service and release status reviewed 12 December 2026. This roadmap separates delivered behavior from future work; it does not authorize implementation, paid API calls, merges, deployments or releases. Owner: m1ngshum.
 
 ## Delivered baseline
 
 - Public synthetic browser-local playground with five scenarios, deterministic policy, JSON import and replay/export; CLI shares the policy and replay schema.
 - Published `v0.1.4` internal Alertmanager/Prometheus shadow service (20 November 2026: `better-sqlite3` 13.2.0 / SQLite 3.54.1, nanosecond alert start times / schema 3, evidence configuration binding across restarts, bounded shadow-route guidance/regression), SQLite durability, bounded five-minute rechecks, container and Helm artifacts for Linux amd64/arm64. Residual image findings are disclosed in SECURITY.md and release inventories; it is not a zero-vulnerability release.
-- By 9 December, maintenance for `0.1.7` had passed `main` CI, including HTTP, Prometheus, SQLite, Helm, Netlify CSP, Node, and Debian 13 `libc6` updates. See [SECURITY.md](SECURITY.md) for runtime pins and maintenance evidence. `v0.1.5` failed, `v0.1.6` is waiting on the `release` environment, and `v0.1.7` is pending behind `v0.1.6` (none of `v0.1.5`–`v0.1.7` are published).
+- The queued `0.1.7` commit includes the Debian 13 `libc6` update. Subsequent [main CI](https://github.com/m1ngshum/alert-lab/actions/runs/48936105966) covers additional HTTP checks, SQLite trusted-schema restrictions, chart isolation options, build checks and Node 26.15.0. See [runtime pins by revision](SECURITY.md#release-and-runtime-boundaries). `v0.1.5` failed, `v0.1.6` is waiting on the `release` environment, and `v0.1.7` is pending behind `v0.1.6` (none of `v0.1.5`–`v0.1.7` are published).
 - Isolated full-VM dogfood UI: timeline/countdown, one-click exercise, history, side-by-side changes and numeric deltas, JSON/Markdown/ZIP reports, plus episode cursor pagination (`--cursor`). The committed launcher still pins `v0.1.2`; a separately upgraded local lab does not change that default.
 - Homepage links to the public playground. No production alert-accuracy or paging-reduction claim is established.
 
@@ -21,7 +21,7 @@ Selected direction: **Jev through OpenRouter, off by default**, used at the exis
 
 ## Parallel follow-ups
 
-- Reconcile the committed dogfood launcher/README/chart/image pins with the latest published release in a separate tested change (PR #25 for `v0.1.3` has merge conflicts and PR #32 for `v0.1.4` remains on hold); do not silently substitute a local upgrade for a repository default.
+- Reconcile the committed dogfood launcher/README/chart/image pins with the latest published release in a separate tested change (PR #25 for `v0.1.3` and PR #32 for `v0.1.4` both have conflicts, and #32 remains on hold); do not silently substitute a local upgrade for a repository default.
 - Review pending base-image and GCC runtime package maintenance with fresh, unsuppressed scans and both-architecture validation. Previously dated vulnerability counts are not a current scan.
 - Reconcile the separate uncommitted Alert Evidence Review MCP/plugin implementation before source publication. Its recorded deployment and unsubmitted directory status are detailed in the [public MCP track](#public-mcp-track) below; it is separate from the internal Jev proposal.
 - After a useful synthetic model evaluation, prepare a short demo and reproducible engineering post. Never claim measured incident improvement without labeled historical/shadow evaluation. External posts need explicit authorization.

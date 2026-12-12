@@ -23,6 +23,10 @@ node bin/replay.mjs web/examples.json --format markdown
 
 Replay needs no dependencies. Format: `{"schemaVersion":1,"cases":[{"id":"example","steps":[{"evidence":{...},"expectedKind":"observe"}]}]}`. Use `web/examples.json` for complete valid evidence. Each step needs explicit `rechecks`; `expectedKind` is optional (`observe`, `review`, `security`, `page`, `resolved`). An omitted expectation is reported as unasserted. The policy and format have separate versions. Reports have no runtime timestamps.
 
+Try the [paired HTTP 400 exercise](examples/http400/README.md) to compare one Prometheus alert with four replay follow-ups.
+
+Use each field name only once per JSON object. The `expectedKind` assertion checks only the decision kind. Check the owner, deadline, reasons and any parallel security task separately. The report’s `policyVersion` identifies the evaluator running the replay. An episode export does not record the original evaluator version.
+
 Limits: 1 MiB input, 1,000 total steps, unique case IDs. Exit codes: 0 success, 1 expectation mismatch, 2 input/usage error. Input is data, never executable code. Markdown reports escape imported strings.
 
 ## Alert Evidence Review plugin
@@ -39,7 +43,11 @@ For the v0.1.4 install below, use the tagged [evidence configuration](https://gi
 
 The v0.1.4 backup command opens the final path on the PVC before copying. Wait for the command to succeed before exporting the file, since an interrupted backup can leave an incomplete file at that path. The [main runbook](OPERATIONS.md#backup) describes atomic publication of the completed on-volume backup.
 
-Create a namespace and an existing Secret using a token file containing at least 32 random non-whitespace characters. Do not place tokens in Helm values or command-line literals:
+Use a patched Helm 4 client. CI and the lab guest bootstrap pin [Helm 4.3.3](https://helm.sh/blog/security-release-v4.3.3-v3.22.2/) in [tools.lock.json](tools.lock.json). Check `helm version --short` on existing installations. Updating the checkout does not upgrade an installed client.
+
+Helm does not revalidate cached charts after an upgrade. If you used an affected Helm 4 client, review the path from `helm env HELM_CONTENT_CACHE` and follow [Helm’s guidance on clearing the content cache](https://github.com/helm/helm/security/advisories/GHSA-7jrj-346p-74mh) before reusing it.
+
+Create a namespace and a Secret using a token file containing 32–512 random visible ASCII characters without spaces. Unpadded base64url is one suitable alphabet. Do not place tokens in Helm values or command-line literals.
 
 ```sh
 kubectl create namespace alert-lab
@@ -49,9 +57,9 @@ helm install alert-lab oci://ghcr.io/m1ngshum/charts/alert-lab --version 0.1.4 -
 
 Review your kubeconfig/context before these user-run installation commands. The repository's automated kind test always uses its own isolated kubeconfig.
 
-The chart installs one replica with Recreate updates, a retained 1 GiB PVC and a ClusterIP service. No ingress, Kubernetes API access or generated credentials. Existing PVCs and Prometheus credential Secrets are supported; see `charts/alert-lab/values.yaml`. Kubernetes 1.35+ and Helm 4 are the supported baseline; the integration test pins Kubernetes 1.37.
+The chart installs one replica with Recreate updates, a retained 1 GiB PVC and a ClusterIP service. No ingress, Kubernetes API access or generated credentials. Existing PVCs and Prometheus credential Secrets are supported; see the [v0.1.4 chart values](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/charts/alert-lab/values.yaml). Choose storage that supports [SQLite WAL](https://www.sqlite.org/wal.html#overview) and local filesystem locking. Avoid shared network filesystems such as NFS. Kubernetes 1.35+ and Helm 4 are the supported baseline; the integration test pins Kubernetes 1.37.
 
-Use the [bounded shadow-route example](examples/alertmanager-shadow.yml) when adding the authenticated Alertmanager webhook. Mount its copy of the bearer token at the example's `credentials_file` path. Keep your existing primary receiver and grouping; Alert Lab must not become your sole notification receiver.
+Use the [bounded shadow-route example](examples/alertmanager-shadow.yml) when adding the authenticated Alertmanager webhook. Mount its copy of the bearer token at the example's `credentials_file` path. The sample uses plain HTTP. Protect bearer tokens in transit on both the webhook and authenticated Prometheus connections, for example with a TLS gateway and verified upstream certificates. Keep your existing primary receiver and grouping; Alert Lab must not become your sole notification receiver.
 
 ### Bound the shadow route independently
 
@@ -61,7 +69,7 @@ The example gives only the shadow child `group_by: ['...']`, disabling aggregati
 
 This trades grouped shadow notifications for more requests: 101 distinct alert identities can produce 101 firing and 101 resolved shadow notifications, plus retries/repeats. Normal Alertmanager silences/inhibition and timing still apply. Each notification must still fit the 1 MiB body and field-validation limits; the service retains its 1,000-open-episode bound. This recipe prevents the group-count mismatch for supported inputs, not every possible delivery failure. Keep high-volume shadow selection narrow and monitor delivery errors and episode capacity.
 
-Before reload, run `amtool check-config` and use `amtool config routes test` to compare receiver selection against the original file. The wrapper changes the primary routes' group keys because Alertmanager includes the matcher path in each key. Existing notification history uses the old keys. On reload or rollback, active alerts can notify again, and downstream receivers that track incidents by group key may split an existing incident or miss its resolution. Test the transition with your actual receiver type in staging. Before wrapping or rolling back, wait for affected primary alerts to resolve, their resolution notifications to be delivered, and any downstream incidents to close. If group-key continuity is required, keep the primary tree in place and feed a separate shadow Alertmanager from the same alert source. See the pinned [group-key implementation](https://github.com/prometheus/alertmanager/blob/v0.34.2/dispatch/route.go) and [notification history lookup](https://github.com/prometheus/alertmanager/blob/v0.34.2/notify/dedup_stage.go).
+Before reload, run `amtool check-config` and use `amtool config routes test` to compare receiver selection against the original file. The wrapper changes the primary routes' group keys because Alertmanager includes the matcher path in each key. Existing notification history uses the old keys. On reload or rollback, active alerts can notify again, and downstream receivers that track incidents by group key may split an existing incident or miss its resolution. Test the transition with your actual receiver type in staging. Before wrapping or rolling back, wait for affected primary alerts to resolve, their resolution notifications to be delivered, and any downstream incidents to close. If group-key continuity is required, keep the primary tree in place and feed a separate shadow Alertmanager from the same alert source. See the pinned [group-key implementation](https://github.com/prometheus/alertmanager/blob/v0.35.1/dispatch/route.go) and [notification history lookup](https://github.com/prometheus/alertmanager/blob/v0.35.1/notify/dedup_stage.go).
 
 Verify both receivers with synthetic firing and resolved alerts, following all episode-list pages and comparing the full fingerprint/start-time set. The pinned-sender regression uses 101 selected identities plus an unrelated primary-only alert and verifies primary grouping, final source states, and a 503 retry:
 
@@ -70,7 +78,7 @@ python3 scripts/install-tools.py alertmanager amtool
 ALERT_LAB_AM_DIR="$PWD/.tools" node --test test/alertmanager-route.test.mjs
 ```
 
-The test uses loopback, temporary synthetic credentials/storage and a standalone Alertmanager process; it does not access Docker or kubeconfig. The repository pins Alertmanager v0.34.2 and archive checksums. Root `npm test` skips the real-sender test unless `ALERT_LAB_AM_DIR` is set; hosted CI explicitly installs and runs it. See upstream [routing](https://prometheus.io/docs/alerting/latest/configuration/#route) and [webhook configuration](https://prometheus.io/docs/alerting/latest/configuration/#webhook_config) (checked 20 November 2026); no sender upgrade is needed for this fix.
+The test uses loopback, temporary synthetic credentials/storage and a standalone Alertmanager process; it does not access Docker or kubeconfig. The repository pins Alertmanager v0.35.1 and archive checksums. Root `npm test` skips the real-sender test unless `ALERT_LAB_AM_DIR` is set; hosted CI explicitly installs and runs it. See upstream [routing](https://prometheus.io/docs/alerting/latest/configuration/#route) and [webhook configuration](https://prometheus.io/docs/alerting/latest/configuration/#webhook_config) (checked 12 December 2026).
 
 Watch Alertmanager notification failures and its logs; an HTTP 400/413 is a terminal notification failure, not a retryable queue. Invalid or truncated batches write nothing, but earlier smaller snapshots may already have stored some episodes; a partial list is not proof of complete delivery. Storage/capacity failures return 503 for sender retry. On unsupported grouping or payload errors, fix and validate the shadow route before reloading, then reconcile missed fingerprint/start-time identities and source status against the authoritative source. Reload alone does not restore a dropped delivery. Arrange replay of known complete source events through the authenticated webhook under operator control; do not invent resolutions or treat a missing episode as healthy. If a missed resolution cannot be reconstructed, keep the incomplete history explicit. Existing paging remains the operational path throughout recovery.
 
@@ -106,13 +114,15 @@ Do not configure constant healthy evidence in real deployments. An available met
 
 `POST /v1/webhooks/alertmanager` accepts complete v4 batches of 1–100 alerts, up to 1 MiB. Accepted state and pending work are committed before HTTP 202. Invalid/truncated batches fail validation; storage failure or capacity exhaustion returns 503 so Alertmanager can retry.
 
+[Alertmanager v0.35.1](https://github.com/prometheus/alertmanager/blob/v0.35.1/notify/webhook/webhook.go) sends `"truncatedAlerts": 0` for a complete batch. On `main`, an explicit `null`, nonnumeric or nonzero count returns HTTP 400 without storing any alerts. The receiver still accepts an omitted count for compatibility.
+
 All `/v1/` endpoints require `Authorization: Bearer <token>`:
 
 | Endpoint | Result |
 |---|---|
 | `GET /v1/episodes?cursor=0&limit=50` | Sequence-based pagination, maximum 100 |
 | `GET /v1/episodes/{id}` | Source lifecycle, normalized evidence and decisions |
-| `GET /v1/episodes/{id}/replay` | Replay-compatible evidence with recorded decisions as expectations |
+| `GET /v1/episodes/{id}/replay` | Recorded evidence and expected decision kinds, or HTTP 409 if no decisions exist |
 
 `GET /healthz` and `/readyz` return status only. Readiness checks writable database storage. Detailed API responses may contain operational evidence: keep this service internal and use TLS termination when crossing a trust boundary. It is single-tenant; the bearer token grants ingestion and reading.
 
@@ -124,13 +134,14 @@ Resolved source events cancel rechecks and are retained independently of policy 
 
 ## Local Kubernetes verification
 
-Requires a running Docker daemon, Python 3 and kubectl. Install checksum-pinned tools without changing system packages:
+Requires a running Docker daemon, Python 3, kubectl and a patched Helm 4 client on `PATH`. Use a separate tool directory so an older Helm in `.tools` does not take precedence:
 
 ```sh
-python3 scripts/install-tools.py helm kind trivy gitleaks
-PATH="$PWD/.tools:$PATH" node scripts/chart-check.mjs
+helm version --short
+ALERT_LAB_TOOLS="$PWD/.tools/verify" python3 scripts/install-tools.py kind trivy gitleaks
+PATH="$PWD/.tools/verify:$PATH" node scripts/chart-check.mjs
 docker build -t alert-lab:local .
-PATH="$PWD/.tools:$PATH" python3 scripts/kind-test.py
+PATH="$PWD/.tools/verify:$PATH" python3 scripts/kind-test.py
 ```
 
 The test creates and deletes its own kind cluster and kubeconfig. Real Prometheus/Alertmanager use explicitly synthetic constant-vector evidence. It verifies webhook delivery, evidence collection, bounded follow-up, restart recovery and Helm upgrade persistence. Only its disposable test database clock is advanced to avoid a ten-minute wait; production intervals remain five minutes. Images are pinned in `examples/images.lock.json`.
