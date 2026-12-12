@@ -8,6 +8,20 @@ The service defaults to `/data/alert-lab.db`. If you set `DB_PATH`, use a path o
 
 The service connection and the read-only backup source connection disable SQLite trusted schemas. This restricts which SQL functions and virtual tables database schema objects can invoke. Existing Alert Lab databases and backups use the same on-disk format.
 
+## Restrict absolute-form HTTP requests
+
+If clients or a gateway send a full URL in the request line, set `absoluteFormOrigins` in the service JSON to list the origins this deployment serves. For example, these Helm values accept `GET http://alert-lab:8080/healthz HTTP/1.1` and reject requests for other origins.
+
+```yaml
+config:
+  absoluteFormOrigins:
+    - http://alert-lab:8080
+```
+
+Use a nonempty list of HTTP(S) origins with no trailing slash, credentials, wildcards, path, query or fragment. Invalid lists fail startup. The service compares scheme, host and effective port using [Node 26.15.0 URL origins](https://nodejs.org/download/release/v26.15.0/docs/api/url.html#urlorigin). Only list HTTPS origins behind a trusted TLS gateway that validates the original request and restricts direct access to the service.
+
+An unlisted origin receives 421 before routing, authentication or `100 Continue`. The absolute URL supplies the origin even when the required HTTP/1.1 `Host` header differs. Omitting the list preserves the existing unrestricted origin selection. Ordinary paths such as `GET /healthz` remain unchanged. If a gateway rewrites URLs to paths, enforce the origin policy there. See [RFC 9112 §3.2.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.2) and [RFC 9110 §7.4](https://www.rfc-editor.org/rfc/rfc9110.html#section-7.4), checked 12 December 2026.
+
 ## Pod network isolation
 
 Set `networkPolicy.enabled: true` to isolate the Alert Lab pods for both ingress and egress. The chart defaults to leaving network access to the cluster's existing policies. When enabled, empty rule lists allow no traffic in their respective direction through this policy. An empty rule object (`{}`) allows all traffic in that direction. Other policies that select the same pods can grant additional access. Enforcement requires a network plugin that supports [Kubernetes NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/).

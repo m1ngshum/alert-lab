@@ -49,6 +49,13 @@ test('config rejects arbitrary destinations and malformed mappings',()=>{
   assert.throws(()=>validateConfig({...config,selector:{}}));
   assert.throws(()=>validateConfig({...config,prometheus:{...config.prometheus,queries:{cpu:{query:'vector(1)'}}}}));
 });
+test('absolute-form origin configuration rejects empty lists and non-origin entries',()=>{
+  for(const value of [null,[],'http://lab.test',[42],['http://lab.test','*'],['http://*.test'],
+    ['ftp://lab.test'],['http://@lab.test'],['http://lab.test:65536'],['http://lab.test/path/..'],
+    ['https://lab.test?'],['https://lab.test#'],['http:///lab.test'],['http://lab.test\\other']]){
+    assert.throws(()=>validateConfig({...config,absoluteFormOrigins:value}),/absoluteFormOrigins/,JSON.stringify(value));
+  }
+});
 test('config rejects array-valued Prometheus URLs',()=>{
   const url=['http://example.test/prometheus','other'];
   assert.throws(()=>validateConfig({...config,prometheus:{...config.prometheus,url}}),
@@ -641,6 +648,48 @@ test('HTTP rejects malformed or authority-confused request-targets with 400 with
   } finally {
     await new Promise(resolve=>server.close(resolve));
     try{store.close();}catch{}
+  }
+});
+
+test('HTTP checks configured absolute-form origins before routing or inviting a webhook upload',async()=>{
+  const store=openStore(':memory:');
+  const token='synthetic-test-token-'.repeat(3);
+  const logs=[];
+  const restricted=validateConfig({...config,absoluteFormOrigins:['HTTP://Lab.test:80','https://[::1]:8443']});
+  const server=makeServer({store,config:restricted,token,log:entry=>logs.push(entry)});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const port=server.address().port;
+  const get=(target,host='Host: lab.test\r\n')=>sendRawHttp(port,
+    `GET ${target} HTTP/1.1\r\n${host}X-Forwarded-Host: lab.test\r\nConnection: close\r\n\r\n`);
+  try {
+    for(const target of ['http://other.test/healthz','http://lab.test.other.test/','https://lab.test/healthz',
+      'http://lab.test:8080/v1/episodes','http://other.test/healthz?next=http://lab.test']){
+      assert.deepEqual(await get(target),{status:421,body:{error:'Misdirected request'}},target);
+    }
+    for(const target of ['/healthz','http://LAB.test/healthz','https://[0:0:0:0:0:0:0:1]:8443/healthz']){
+      assert.equal((await get(target,'Host: proxy.test\r\n')).status,200,target);
+    }
+    assert.equal((await get('http://lab.test/v1/episodes')).status,401);
+    assert.equal((await get('*')).status,401);
+    assert.equal((await get('http://lab.test/healthz','')).status,400);
+    assert.equal((await get('http://other.test/healthz','Host: a\r\nHost: b\r\n')).status,400);
+    assert.equal((await get('http://user@lab.test/healthz')).status,400);
+    const payload=JSON.stringify(batch(alert()));
+    const post=host=>sendRawSequence(port,
+      `POST http://${host}/v1/webhooks/alertmanager HTTP/1.1\r\nHost: lab.test\r\nAuthorization: Bearer ${token}\r\nExpect: 100-continue\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(payload)}\r\n\r\n`,
+      payload+'GET /healthz HTTP/1.1\r\nHost: lab.test\r\nConnection: close\r\n\r\n');
+    const rejected=await post('other.test');
+    assert.equal(rejected.timedOut,false);
+    assert.deepEqual(rejected.responses.map(r=>r.status),[421]);
+    assert.equal(rejected.responses[0].headers.connection,'close');
+    assert.deepEqual(store.list(0,100),[]);
+    const accepted=await post('lab.test');
+    assert.deepEqual(accepted.responses.map(r=>r.status),[100,202,200]);
+    assert.equal(store.list(0,100).length,1);
+    assert.deepEqual(logs,[]);
+  } finally {
+    await new Promise(resolve=>server.close(resolve));
+    store.close();
   }
 });
 

@@ -81,6 +81,7 @@ function validHost(req, maxHeaders) {
 export function makeServer({store,config,token,log=()=>{}}) {
   const digest=value=>createHash('sha256').update(value).digest();
   const expected=digest(token);
+  const absoluteFormOrigins=config.absoluteFormOrigins && new Set(config.absoluteFormOrigins.map(origin=>new URL(origin).origin));
   const files={'/':'index.html','/index.html':'index.html','/styles.css':'styles.css','/app.js':'app.js','/policy.js':'policy.js','/replay.js':'replay.js','/replay-ui.js':'replay-ui.js','/examples.json':'examples.json'};
   const handleRequest=async(req,res,expectContinue=false)=>{
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Cache-Control','no-store');
@@ -100,6 +101,10 @@ export function makeServer({store,config,token,log=()=>{}}) {
       if(!validHost(req,server.maxHeadersCount))return send(400,{error:'Invalid host header'});
       const url=parseRequestUrl(req.url);
       if(!url)return send(400,{error:'Invalid request target'});
+      // RFC 9112 §3.2.2: the absolute URI supplies the authority even if Host differs.
+      if(absoluteFormOrigins && !req.url.startsWith('/') && req.url!=='*' && !absoluteFormOrigins.has(url.origin)){
+        return send(421,{error:'Misdirected request'});
+      }
       if(req.method==='GET'&&url.pathname==='/healthz')return send(200,{status:'ok'});
       if(req.method==='GET'&&url.pathname==='/readyz') {try{store.healthy();return send(200,{status:'ready'});}catch{return send(503,{status:'unavailable'});}}
       if(req.method==='GET'&&files[url.pathname]) {
