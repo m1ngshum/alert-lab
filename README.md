@@ -23,6 +23,8 @@ node bin/replay.mjs web/examples.json --format markdown
 
 Replay needs no dependencies. Format: `{"schemaVersion":1,"cases":[{"id":"example","steps":[{"evidence":{...},"expectedKind":"observe"}]}]}`. Use `web/examples.json` for complete valid evidence. Each step needs explicit `rechecks`; `expectedKind` is optional (`observe`, `review`, `security`, `page`, `resolved`). An omitted expectation is reported as unasserted. The policy and format have separate versions. Reports have no runtime timestamps.
 
+Try the [paired HTTP 400 exercise](examples/http400/README.md) to compare one Prometheus alert with four replay follow-ups.
+
 Use each field name only once per JSON object. The `expectedKind` assertion checks only the decision kind. Check the owner, deadline, reasons and any parallel security task separately. The report’s `policyVersion` identifies the evaluator running the replay. An episode export does not record the original evaluator version.
 
 Limits: 1 MiB input, 1,000 total steps, unique case IDs. Exit codes: 0 success, 1 expectation mismatch, 2 input/usage error. Input is data, never executable code. Markdown reports escape imported strings.
