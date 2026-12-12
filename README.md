@@ -39,7 +39,7 @@ For the v0.1.4 install below, use the tagged [evidence configuration](https://gi
 
 The v0.1.4 backup command opens the final path on the PVC before copying. Wait for the command to succeed before exporting the file, since an interrupted backup can leave an incomplete file at that path. The [main runbook](OPERATIONS.md#backup) describes atomic publication of the completed on-volume backup.
 
-Create a namespace and an existing Secret using a token file containing at least 32 random non-whitespace characters. Do not place tokens in Helm values or command-line literals:
+Create a namespace and a Secret using a token file containing 32–512 random visible ASCII characters without spaces. Do not place tokens in Helm values or command-line literals.
 
 ```sh
 kubectl create namespace alert-lab
