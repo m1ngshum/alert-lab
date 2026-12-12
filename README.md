@@ -41,7 +41,9 @@ For the v0.1.4 install below, use the tagged [evidence configuration](https://gi
 
 The v0.1.4 backup command opens the final path on the PVC before copying. Wait for the command to succeed before exporting the file, since an interrupted backup can leave an incomplete file at that path. The [main runbook](OPERATIONS.md#backup) describes atomic publication of the completed on-volume backup.
 
-Use a patched Helm 4 client. [Helm 4.3.3](https://helm.sh/blog/security-release-v4.3.3-v3.22.2/) fixes seven advisories affecting the [4.3.1 tool pin at this revision](https://github.com/m1ngshum/alert-lab/blob/245b73d783922229b1ffd741b9ef24c1fa1151c0/tools.lock.json#L104-L120). Check `helm version --short` before use.
+Use a patched Helm 4 client. CI and the lab guest bootstrap pin [Helm 4.3.3](https://helm.sh/blog/security-release-v4.3.3-v3.22.2/) in [tools.lock.json](tools.lock.json). Check `helm version --short` on existing installations. Updating the checkout does not upgrade an installed client.
+
+Helm does not revalidate cached charts after an upgrade. If you used an affected Helm 4 client, review the path from `helm env HELM_CONTENT_CACHE` and follow [Helm’s guidance on clearing the content cache](https://github.com/helm/helm/security/advisories/GHSA-7jrj-346p-74mh) before reusing it.
 
 Create a namespace and a Secret using a token file containing 32–512 random visible ASCII characters without spaces. Unpadded base64url is one suitable alphabet. Do not place tokens in Helm values or command-line literals.
 
