@@ -43,7 +43,7 @@ The v0.1.4 backup command opens the final path on the PVC before copying. Wait f
 
 Use a patched Helm 4 client. [Helm 4.3.3](https://helm.sh/blog/security-release-v4.3.3-v3.22.2/) fixes seven advisories affecting the [4.3.1 tool pin at this revision](https://github.com/m1ngshum/alert-lab/blob/245b73d783922229b1ffd741b9ef24c1fa1151c0/tools.lock.json#L104-L120). Check `helm version --short` before use.
 
-Create a namespace and an existing Secret using a token file containing 32–512 random characters from a token-safe alphabet such as unpadded base64url. Do not place tokens in Helm values or command-line literals:
+Create a namespace and a Secret using a token file containing 32–512 random visible ASCII characters without spaces. Unpadded base64url is one suitable alphabet. Do not place tokens in Helm values or command-line literals.
 
 ```sh
 kubectl create namespace alert-lab
@@ -109,6 +109,8 @@ Do not configure constant healthy evidence in real deployments. An available met
 ## Episodes and API
 
 `POST /v1/webhooks/alertmanager` accepts complete v4 batches of 1–100 alerts, up to 1 MiB. Accepted state and pending work are committed before HTTP 202. Invalid/truncated batches fail validation; storage failure or capacity exhaustion returns 503 so Alertmanager can retry.
+
+[Alertmanager v0.34.2](https://github.com/prometheus/alertmanager/blob/v0.34.2/notify/webhook/webhook.go) sends `"truncatedAlerts": 0` for a complete batch. On `main`, an explicit `null`, nonnumeric or nonzero count returns HTTP 400 without storing any alerts. The receiver still accepts an omitted count for compatibility.
 
 All `/v1/` endpoints require `Authorization: Bearer <token>`:
 
