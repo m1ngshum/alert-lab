@@ -23,6 +23,8 @@ node bin/replay.mjs web/examples.json --format markdown
 
 Replay needs no dependencies. Format: `{"schemaVersion":1,"cases":[{"id":"example","steps":[{"evidence":{...},"expectedKind":"observe"}]}]}`. Use `web/examples.json` for complete valid evidence. Each step needs explicit `rechecks`; `expectedKind` is optional (`observe`, `review`, `security`, `page`, `resolved`). An omitted expectation is reported as unasserted. The policy and format have separate versions. Reports have no runtime timestamps.
 
+Use each field name only once per JSON object. The `expectedKind` assertion checks only the decision kind. Check the owner, deadline, reasons and any parallel security task separately. The report’s `policyVersion` identifies the evaluator running the replay. An episode export does not record the original evaluator version.
+
 Limits: 1 MiB input, 1,000 total steps, unique case IDs. Exit codes: 0 success, 1 expectation mismatch, 2 input/usage error. Input is data, never executable code. Markdown reports escape imported strings.
 
 ## Alert Evidence Review plugin
@@ -39,7 +41,9 @@ For the v0.1.4 install below, use the tagged [evidence configuration](https://gi
 
 The v0.1.4 backup command opens the final path on the PVC before copying. Wait for the command to succeed before exporting the file, since an interrupted backup can leave an incomplete file at that path. The [main runbook](OPERATIONS.md#backup) describes atomic publication of the completed on-volume backup.
 
-Create a namespace and a Secret using a token file containing 32–512 random visible ASCII characters without spaces. Do not place tokens in Helm values or command-line literals.
+Use a patched Helm 4 client. [Helm 4.3.3](https://helm.sh/blog/security-release-v4.3.3-v3.22.2/) fixes seven advisories affecting the [4.3.1 tool pin at this revision](https://github.com/m1ngshum/alert-lab/blob/245b73d783922229b1ffd741b9ef24c1fa1151c0/tools.lock.json#L104-L120). Check `helm version --short` before use.
+
+Create a namespace and a Secret using a token file containing 32–512 random visible ASCII characters without spaces. Unpadded base64url is one suitable alphabet. Do not place tokens in Helm values or command-line literals.
 
 ```sh
 kubectl create namespace alert-lab
@@ -49,9 +53,9 @@ helm install alert-lab oci://ghcr.io/m1ngshum/charts/alert-lab --version 0.1.4 -
 
 Review your kubeconfig/context before these user-run installation commands. The repository's automated kind test always uses its own isolated kubeconfig.
 
-The chart installs one replica with Recreate updates, a retained 1 GiB PVC and a ClusterIP service. No ingress, Kubernetes API access or generated credentials. Existing PVCs and Prometheus credential Secrets are supported; see `charts/alert-lab/values.yaml`. Kubernetes 1.35+ and Helm 4 are the supported baseline; the integration test pins Kubernetes 1.37.
+The chart installs one replica with Recreate updates, a retained 1 GiB PVC and a ClusterIP service. No ingress, Kubernetes API access or generated credentials. Existing PVCs and Prometheus credential Secrets are supported; see the [v0.1.4 chart values](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/charts/alert-lab/values.yaml). Choose storage that supports [SQLite WAL](https://www.sqlite.org/wal.html#overview) and local filesystem locking. Avoid shared network filesystems such as NFS. Kubernetes 1.35+ and Helm 4 are the supported baseline; the integration test pins Kubernetes 1.37.
 
-Use the [bounded shadow-route example](examples/alertmanager-shadow.yml) when adding the authenticated Alertmanager webhook. Mount its copy of the bearer token at the example's `credentials_file` path. Keep your existing primary receiver and grouping; Alert Lab must not become your sole notification receiver.
+Use the [bounded shadow-route example](examples/alertmanager-shadow.yml) when adding the authenticated Alertmanager webhook. Mount its copy of the bearer token at the example's `credentials_file` path. The sample uses plain HTTP. Protect bearer tokens in transit on both the webhook and authenticated Prometheus connections, for example with a TLS gateway and verified upstream certificates. Keep your existing primary receiver and grouping; Alert Lab must not become your sole notification receiver.
 
 ### Bound the shadow route independently
 
@@ -114,7 +118,7 @@ All `/v1/` endpoints require `Authorization: Bearer <token>`:
 |---|---|
 | `GET /v1/episodes?cursor=0&limit=50` | Sequence-based pagination, maximum 100 |
 | `GET /v1/episodes/{id}` | Source lifecycle, normalized evidence and decisions |
-| `GET /v1/episodes/{id}/replay` | Replay-compatible evidence with recorded decisions as expectations |
+| `GET /v1/episodes/{id}/replay` | Recorded evidence and expected decision kinds, or HTTP 409 if no decisions exist |
 
 `GET /healthz` and `/readyz` return status only. Readiness checks writable database storage. Detailed API responses may contain operational evidence: keep this service internal and use TLS termination when crossing a trust boundary. It is single-tenant; the bearer token grants ingestion and reading.
 
@@ -126,13 +130,14 @@ Resolved source events cancel rechecks and are retained independently of policy 
 
 ## Local Kubernetes verification
 
-Requires a running Docker daemon, Python 3 and kubectl. Install checksum-pinned tools without changing system packages:
+Requires a running Docker daemon, Python 3, kubectl and a patched Helm 4 client on `PATH`. Use a separate tool directory so an older Helm in `.tools` does not take precedence:
 
 ```sh
-python3 scripts/install-tools.py helm kind trivy gitleaks
-PATH="$PWD/.tools:$PATH" node scripts/chart-check.mjs
+helm version --short
+ALERT_LAB_TOOLS="$PWD/.tools/verify" python3 scripts/install-tools.py kind trivy gitleaks
+PATH="$PWD/.tools/verify:$PATH" node scripts/chart-check.mjs
 docker build -t alert-lab:local .
-PATH="$PWD/.tools:$PATH" python3 scripts/kind-test.py
+PATH="$PWD/.tools/verify:$PATH" python3 scripts/kind-test.py
 ```
 
 The test creates and deletes its own kind cluster and kubeconfig. Real Prometheus/Alertmanager use explicitly synthetic constant-vector evidence. It verifies webhook delivery, evidence collection, bounded follow-up, restart recovery and Helm upgrade persistence. Only its disposable test database clock is advanced to avoid a ten-minute wait; production intervals remain five minutes. Images are pinned in `examples/images.lock.json`.
