@@ -12,7 +12,7 @@ The service connection and the read-only backup source connection disable SQLite
 
 ## Recover from a rejected shadow notification
 
-Alert Lab accepts complete batches of 1–100 alerts up to 1 MiB. Alertmanager's [`max_alerts`](https://github.com/prometheus/alertmanager/blob/v0.34.2/notify/webhook/webhook.go) controls truncation. It never splits a group. For a group of 101 alerts, `max_alerts: 0` sends all 101 and `max_alerts: 100` sends 100 with `truncatedAlerts: 1`. Within the body size limit, both deliveries receive HTTP 400 and write no episodes.
+Alert Lab accepts complete batches of 1–100 alerts up to 1 MiB. Alertmanager's [`max_alerts`](https://github.com/prometheus/alertmanager/blob/v0.35.1/notify/webhook/webhook.go) controls truncation. It never splits a group. For a group of 101 alerts, `max_alerts: 0` sends all 101 and `max_alerts: 100` sends 100 with `truncatedAlerts: 1`. Within the body size limit, both deliveries receive HTTP 400 and write no episodes.
 
 1. Check the shadow receiver's delivery error. Alertmanager retries HTTP 503. HTTP 400 (invalid batch) and 413 (body too large) are terminal for that notification.
 2. For a group-count failure, keep `max_alerts: 0` and group by all labels with `group_by: ['...']` on the shadow child only. Follow the [primary group-key precautions](README.md#bound-the-shadow-route-independently) before changing routes. For HTTP 413, check the payload size even for a single alert.
