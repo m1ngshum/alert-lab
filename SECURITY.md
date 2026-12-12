@@ -92,15 +92,26 @@ Checked 1 December 2026. The container source pin moved to [Node 26.13.1 LTS](ht
 
 Published image digests retain their original Node builds. Check the image's provenance and Node build receipt for its exact version.
 
-## Runtime and base-package maintenance for 0.1.7
+## Release and runtime boundaries
 
-For the prepared `0.1.7`, `v0.1.4` remains the latest published release.
+Checked 12 December 2026. Use the workflow commit and image digest to identify the runtime. The package and chart versions on `main` still read `0.1.7` after further changes.
+
+| Revision | Node runtime | Debian 13 libc6 | Delivery |
+| --- | --- | --- | --- |
+| [v0.1.4](https://github.com/m1ngshum/alert-lab/releases/tag/v0.1.4) | 26.13.0 with zlib backport | `2.41-12+deb13u4` | Latest published release |
+| [v0.1.6 run](https://github.com/m1ngshum/alert-lab/actions/runs/47025722809) at [e6e7703](https://github.com/m1ngshum/alert-lab/tree/e6e77030fd617450d31f1bf5bc0821612f54f4a3) | 26.13.1 with backport | `2.41-12+deb13u5` | Waiting for environment approval |
+| [v0.1.7 run](https://github.com/m1ngshum/alert-lab/actions/runs/48234291113) at [8eb3b8b](https://github.com/m1ngshum/alert-lab/tree/8eb3b8b87d8f2307d7972fd08f549bd51a3ca685) | 26.13.1 with backport | `2.41-12+deb13u6` | Pending |
+| [Main through 245b73d](https://github.com/m1ngshum/alert-lab/tree/245b73d783922229b1ffd741b9ef24c1fa1151c0) | 26.15.0 with upstream fix | `2.41-12+deb13u6` | Source and CI only |
+
+The queued v0.1.7 revision uses a 26.14.0 builder and compiles [Node 26.13.1](https://github.com/m1ngshum/alert-lab/blob/8eb3b8b87d8f2307d7972fd08f549bd51a3ca685/runtime/node-source.json) for the image. That revision predates the npm archive checksum, Actions CodeQL coverage and Node 26.15.0 update. Review each candidate against the [Node security release](https://nodejs.org/en/blog/release/v26.15.0) and current advisories before promotion.
+
+### Maintenance on main
 
 - **Node (12 December 2026).** The container builder, runtime source, local toolchain, CI, release, and Netlify pins use [Node 26.15.0 LTS](https://nodejs.org/en/blog/release/v26.15.0), which includes upstream HTTP, TLS, and other security fixes. The verified [source archive](https://nodejs.org/dist/v26.15.0/SHASUMS256.txt) includes [the bundled zlib fix](https://github.com/nodejs/node/blob/v26.15.0/deps/zlib/gzwrite.c), so the local backport has been retired. Native builds still verify both `EPIPE` and `EAGAIN` against the built binary and record the results with its SHA-256. The image and release SBOM checks require those results.
 - **npm bootstrap (12 December 2026):** CI, the release workflow, and the image builder verify the npm 12.2.2 tarball against the SHA-256 in `tools.lock.json` before installation. The bootstrap installs from the verified local file with npm in offline mode and lifecycle scripts disabled. The digest was checked against the [registry's signed integrity metadata](https://registry.npmjs.org/npm/12.2.2). Update the tarball URL, checksum, and `packageManager` pin together when changing npm.
 - **Debian 13 runtime packages:** `runtime/debian.json` and `scripts/runtime-libraries.py` stage the checksum-pinned Debian 13 security update `libc6` `2.41-12+deb13u6` (`amd64`/`arm64`) alongside `gcr.io/distroless/base-nossl-debian13:nonroot` and GCC runtime packages pinned at `14.2.0-19`. (`v0.1.4` shipped `libc6` `2.41-12+deb13u4` and custom Node `26.13.0`.)
 - **HTTP/demo headers:** `netlify.toml` matches `server/http.mjs` and `web/index.html` with `form-action 'none'`, `script-src 'self'`, and `style-src 'self'`.
 
-Per-architecture CI Trivy scans passed on `main` at `8eb3b8b87d8f2307d7972fd08f549bd51a3ca685`.
+Both native image checks and Trivy gates passed on [main at 245b73d](https://github.com/m1ngshum/alert-lab/actions/runs/48936105966). The [scan policy](scripts/security-report.py) permits residual lower-severity findings without vendor fixes. Consult each artifact's own inventory for counts.
 
 In the [release workflow](.github/workflows/release.yml), the native `verify-images` jobs create, attest and upload `scan-amd64.json`, `scan-arm64.json`, `security-amd64.md` and `security-arm64.md` as workflow artifacts before protected environment approval. Reviewers can inspect those artifacts while `publish` waits for approval. Once approved, `publish` verifies the attestations and rescans the exact native images before publishing the release assets, including the retained scan JSON and security reports.

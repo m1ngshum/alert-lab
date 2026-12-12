@@ -1,6 +1,8 @@
 # Internal shadow-service operations
 
-This runbook covers the container/Helm deployment only. The anonymous public MCP Worker has separate [operations](mcp/OPERATIONS.md), with no SQLite database, ingestion token or Prometheus connector. See the [roadmap](ROADMAP.md) for planned work.
+This runbook covers the container and chart on `main`. For the published release, use the [v0.1.4 runbook](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/OPERATIONS.md). The [queued v0.1.7 revision](https://github.com/m1ngshum/alert-lab/tree/8eb3b8b87d8f2307d7972fd08f549bd51a3ca685) also predates the trusted-schema change, `absoluteFormOrigins`, the 64 MiB scratch limit and the optional NetworkPolicy. Check the [release and runtime boundaries](SECURITY.md#release-and-runtime-boundaries) before relying on these controls.
+
+The anonymous public MCP Worker has separate [operations](mcp/OPERATIONS.md), with no SQLite database, ingestion token or Prometheus connector. See the [roadmap](ROADMAP.md) for planned work.
 
 Alert Lab is a single-replica shadow service. Keep primary paging unchanged. Keep Alertmanager shadow routes bounded to complete 1–100 alert batches (see [shadow-route configuration](README.md#bound-the-shadow-route-independently)); HTTP 400/413 responses are terminal notification failures, whereas 503 triggers sender retry. Monitor pod readiness, `storage_write_failed`/`worker_failed` events, PVC capacity and growing unresolved episodes. Logs contain event names and episode IDs, not tokens, queries or evidence. API evidence and the database can still be sensitive; apply cluster storage encryption and restricted access appropriate to your environment.
 
