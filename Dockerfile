@@ -34,7 +34,7 @@ RUN /build/node --test test/*.test.mjs
 RUN mkdir /data && chown node:node /data
 
 
-FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b
 LABEL org.opencontainers.image.source="https://github.com/m1ngshum/alert-lab" org.opencontainers.image.licenses="MIT"
 WORKDIR /app
 COPY --from=dependencies /build/node /usr/local/bin/node
