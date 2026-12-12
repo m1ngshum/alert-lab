@@ -13,8 +13,6 @@
 !scripts/bootstrap-npm.py
 !test/
 !test/node-zlib.c
-!patches/
-!patches/node-zlib.patch
 !runtime/
 !runtime/node-source.json
 !test/*.test.mjs
