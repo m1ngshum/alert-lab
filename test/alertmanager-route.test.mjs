@@ -120,8 +120,18 @@ test('pinned sender preserves primary grouping while shadow rejects oversized an
         // Earlier smaller snapshots may have arrived before the rejected batch.
         const before=await episodes();assert.ok(before.length<expected.length);
         assert.ok(before.every(a=>expected.includes(a.id)));
-        assert.equal((await fetch(serviceUrl+'/v1/webhooks/alertmanager',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(rejected.body)})).status,400);
+        const replay=url=>fetch(url+'/v1/webhooks/alertmanager',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(rejected.body)});
+        assert.equal((await replay(serviceUrl)).status,400);
         assert.deepEqual(await episodes(),before);
+        if(omitted){
+          // A replay against the original store could deduplicate writes from the first rejection.
+          const fresh=openStore(':memory:'),receiver=makeServer({store:fresh,config,token});
+          try{
+            const url=await listen(receiver);
+            assert.equal((await replay(url)).status,400);
+            assert.equal(fresh.list(0,100).length,0);
+          }finally{await close(receiver);fresh.close();}
+        }
         continue;
       }
       await until(async()=>(await episodes()).length===101);
