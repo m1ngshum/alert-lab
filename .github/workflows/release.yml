@@ -69,7 +69,7 @@ jobs:
             node-build-${{ matrix.architecture }}.json
             runtime-libraries-${{ matrix.architecture }}.json
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 35
   publish:
     needs: verify-images
     environment: release
@@ -78,27 +78,29 @@ jobs:
     timeout-minutes: 180
     permissions:
       contents: write
-      checks: read
+      actions: read
       packages: write
       id-token: write
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with: {node-version: '26.13.0', package-manager-cache: false}
-      - run: npm install --global npm@12.2.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: verified-image-*
+          path: verified-images
+          merge-multiple: true
+      - name: Require both native archives and their evidence
+        run: python3 scripts/check-release-artifacts.py verified-images
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: {node-version: '26.15.0', package-manager-cache: false}
+      - run: python3 scripts/bootstrap-npm.py
       - run: npm ci
       - run: npm test
       - run: python3 scripts/install-tools.py helm trivy cli
       - run: echo "$PWD/.tools" >> "$GITHUB_PATH"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: verified-image-*
-          path: verified-images
-          merge-multiple: true
       - name: Verify, load and rescan exact native images before export
         env:
           GH_TOKEN: ${{ github.token }}
@@ -131,7 +133,7 @@ jobs:
           image='ghcr.io/m1ngshum/alert-lab';children={}
           def output(*command):return subprocess.check_output(command,text=True).strip()
           for architecture in ['amd64','arm64']:
-            local='alert-lab:release-'+architecture;reference=image+':0.1.4-'+architecture
+            local='alert-lab:release-'+architecture;reference=image+':0.1.7-'+architecture
             identifier=output('docker','image','inspect',local,'--format','{{.Id}}')
             subprocess.run(['docker','tag',local,reference],check=True)
             pushed=output('docker','push',reference);print(pushed)
@@ -141,8 +143,8 @@ jobs:
             child=json.loads(output('docker','buildx','imagetools','inspect',image+'@'+digest,'--raw'))
             assert child['config']['digest']==identifier,'Pushed image differs from verified image'
             children[architecture]=digest
-          subprocess.run(['docker','buildx','imagetools','create','--tag',image+':0.1.4',*[image+'@'+d for d in children.values()]],check=True)
-          digest=output('docker','buildx','imagetools','inspect',image+':0.1.4','--format','{{.Manifest.Digest}}')
+          subprocess.run(['docker','buildx','imagetools','create','--tag',image+':0.1.7',*[image+'@'+d for d in children.values()]],check=True)
+          digest=output('docker','buildx','imagetools','inspect',image+':0.1.7','--format','{{.Manifest.Digest}}')
           assert re.fullmatch('sha256:[a-f0-9]{64}',digest),digest
           index=json.loads(output('docker','buildx','imagetools','inspect',image+'@'+digest,'--raw'))
           assert len(index['manifests'])==2
@@ -166,7 +168,7 @@ jobs:
           p=Path('charts/alert-lab/values.yaml');s=p.read_text().replace('  digest: ""','  digest: "'+os.environ['IMAGE_DIGEST']+'"');p.write_text(s)
           PY
           helm package charts/alert-lab --destination release
-          helm push release/alert-lab-0.1.4.tgz oci://ghcr.io/m1ngshum/charts
+          helm push release/alert-lab-0.1.7.tgz oci://ghcr.io/m1ngshum/charts
           cp verified-images/scan-*.json verified-images/security-*.md verified-images/image-sbom-*.cdx.json verified-images/runtime-libraries-*.json verified-images/node-build-*.json release/
           python3 - <<'PYTHON'
           import json,os,subprocess
@@ -180,12 +182,31 @@ jobs:
             assert receipt==json.loads(Path('release/node-build-'+architecture+'.json').read_text()),'Published Node receipt differs from reviewed artifact'
           PYTHON
           trivy fs --format cyclonedx --output release/chart-sbom.cdx.json charts/alert-lab
-          printf 'Image: `ghcr.io/m1ngshum/alert-lab@%s`\n\nChart: `oci://ghcr.io/m1ngshum/charts/alert-lab`, version `0.1.4`.\n\nUpdates better-sqlite3 to 13.2.0 with SQLite 3.54.1. Preserves nanosecond alert start times and binds firing episodes to their evidence configuration across restarts. See security-amd64.md and security-arm64.md for the native scan results and residual findings.\n\nBefore upgrading, let the previous deployment record source resolutions for all firing episodes, pause delivery, and verify a final pre-upgrade backup. Schema 3 preserves previous IDs and history. An older image requires restoring a compatible backup and reconciling later source events. See OPERATIONS.md for the full procedure.\n\nSingle-replica shadow service; keep existing paging active.\n' "$IMAGE_DIGEST" > release/NOTES.md
+          {
+            printf 'Image: `ghcr.io/m1ngshum/alert-lab@%s`\n\n' "$IMAGE_DIGEST"
+            cat <<'NOTES'
+          Chart: `oci://ghcr.io/m1ngshum/charts/alert-lab`, version `0.1.7`.
+
+          Changes since v0.1.4:
+
+          - The builder and checksum-pinned runtime source use Node 26.15.0 LTS. Its bundled zlib includes the former backport, and the native build receipts record the binary digest and the gzip error-path regression results. #71 updates runtime `libc6` from `2.41-12+deb13u5` to checksum-pinned `2.41-12+deb13u6` for amd64 and arm64.
+          - CI aligned the CodeQL init and analyze pins in #35, updated both together in #37, and verifies that the built public demo matches the static web tree (#68). The release workflow retains verified native image artifacts for 35 days, requires both archives, and checks for successful CI from the exact main workflow run (#38, #40).
+          - Prometheus collection rejects malformed samples and malformed UTF-8 responses, cancels discarded response bodies, sends instant queries in the request body, and normalizes the configured URL before appending the query path (#41, #44, #46, #56, #59).
+          - Configured service and Prometheus tokens reject blank or non-visible-ASCII values (#48, #58). HTTP server handling rejects malformed request-targets and duplicate or malformed Host headers with 400, enforces `headersTimeout < requestTimeout`, closes keep-alive connections on 413 and unread-body responses, and authenticates `Expect: 100-continue` before `writeContinue` (#60, #62, #63, #65, #66, #67).
+          - SQLite backups and downloaded backup files are published atomically. Service startup creates private database files and requires persistent storage. The backup command rejects temporary sources (#42, #45, #49, #54, #55).
+          - Alertmanager webhooks and replay imports reject malformed UTF-8. Replay rejects named pipes without blocking, the dogfood client follows episode cursors, and HTTP authentication honors Bearer syntax (#24, #43, #47, #51, #52).
+          - The Helm chart restricts credential Secret file modes and preserves release names as strings (#50, #53). The Netlify demo configuration aligns its Content-Security-Policy with the server and static web headers (#69).
+
+          See OPERATIONS.md for the upgrade procedure.
+
+          Single-replica shadow service. Keep existing paging active.
+          NOTES
+          } > release/NOTES.md
       - name: Attest chart provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            release/alert-lab-0.1.4.tgz
+            release/alert-lab-0.1.7.tgz
             release/image-sbom-*.cdx.json
             release/chart-sbom.cdx.json
             release/node-build-*.json
@@ -196,5 +217,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload v0.1.4 release/alert-lab-0.1.4.tgz release/image-sbom-*.cdx.json release/chart-sbom.cdx.json release/node-build-*.json release/runtime-libraries-*.json release/scan-*.json release/security-*.md
-          gh release edit v0.1.4 --draft=false --notes-file release/NOTES.md
+          gh release upload v0.1.7 release/alert-lab-0.1.7.tgz release/image-sbom-*.cdx.json release/chart-sbom.cdx.json release/node-build-*.json release/runtime-libraries-*.json release/scan-*.json release/security-*.md
+          gh release edit v0.1.7 --draft=false --notes-file release/NOTES.md

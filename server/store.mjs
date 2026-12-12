@@ -1,5 +1,7 @@
 import Database from 'better-sqlite3';
 import {createHash} from 'node:crypto';
+import {closeSync,openSync} from 'node:fs';
+import {DatabasePathError} from './config.mjs';
 import {evaluate} from '../web/policy.js';
 
 const labelsToKeep = ['alertname','service','namespace','severity'];
@@ -24,7 +26,7 @@ function normalizeStartTime(value) {
   return {precise,millis,aligned:digits.endsWith('000000')};
 }
 export function validateWebhook(body) {
-  if (!body || body.version!=='4' || !Array.isArray(body.alerts) || body.alerts.length<1 || body.alerts.length>100 || !Number.isInteger(body.truncatedAlerts ?? 0) || (body.truncatedAlerts ?? 0)!==0) throw new Error('Expected a complete Alertmanager v4 batch of 1–100 alerts.');
+  if (!body || body.version!=='4' || !Array.isArray(body.alerts) || body.alerts.length<1 || body.alerts.length>100 || (body.truncatedAlerts!==undefined && body.truncatedAlerts!==0)) throw new Error('Expected a complete Alertmanager v4 batch of 1–100 alerts.');
   return body.alerts.map(alert => {
     if (!alert || !['firing','resolved'].includes(alert.status) || typeof alert.fingerprint!=='string' || alert.fingerprint.length!==16 || !/^[a-fA-F0-9]{16}$/.test(alert.fingerprint) || !alert.labels || typeof alert.labels!=='object' || Array.isArray(alert.labels) || !Object.entries(alert.labels).every(([k,v])=>k.length<=200&&typeof v==='string'&&v.length<=1000)) throw new Error('Invalid alert identity, status or labels.');
     const {precise,millis,aligned}=normalizeStartTime(alert.startsAt);
@@ -35,7 +37,21 @@ export function validateWebhook(body) {
 }
 
 export function openStore(path) {
-  const db=new Database(path);
+  const filename=path.trim();
+  const persistent=filename!=='' && filename!==':memory:';
+  const uri=process.env.SQLITE_USE_URI==='1' && filename.startsWith('file:');
+  if (persistent && !uri) {
+    // A default ACL can override umask. SQLite uses the database mode for new WAL and shm files.
+    try {closeSync(openSync(filename,'wx',0o600));}
+    catch (error) {if (error.code!=='EEXIST') throw error;}
+  }
+  const db=new Database(filename,{fileMustExist:persistent});
+  db.pragma('trusted_schema = OFF');
+  // Let SQLite resolve URI paths and options. Temporary main databases have no filename.
+  if (uri && !db.pragma('database_list').find(row=>row.name==='main')?.file) {
+    db.close();
+    throw new DatabasePathError();
+  }
   db.pragma('journal_mode = WAL');db.pragma('synchronous = FULL');db.pragma('foreign_keys = ON');db.pragma('busy_timeout = 5000');
   const schema = db.pragma('user_version',{simple:true});
   if (schema>databaseVersion) {db.close();throw new Error('Unsupported database version.');}

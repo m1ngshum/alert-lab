@@ -26,12 +26,13 @@ function playground(){
     querySelectorAll:()=>rechecks,
     createElement:tag=>tag==='a'?{click(){assert.equal(this.download,'alert-lab-evidence.json');}}:new Element()
   });
-  const context={document,presets,evaluate,parseSuite,replay,markdown,maxBytes,Event,CustomEvent,Blob,
+  const context={document,presets,evaluate,parseSuite,replay,markdown,maxBytes,Event,CustomEvent,Blob,TextDecoder,
     URL:{createObjectURL(blob){downloads.push(blob);return 'blob:test';}},setTimeout(){}};
   for(const script of ['app.js','replay-ui.js']){
     runInNewContext(readFileSync(new URL('../web/'+script,import.meta.url),'utf8').replace(/^import .*\n/,''),context);
   }
   return {
+    element,
     click:id=>element(id).click(),
     recheck:action=>rechecks.find(button=>button.dataset.recheck===action).click(),
     scenario:()=>element('scenarios').children[0].click(),
@@ -63,4 +64,24 @@ test('clearing on the first or second recheck preserves the recorded and exporte
   ui.recheck('persistent');
   ui.recheck('persistent');
   await ui.verify('review',2);
+});
+
+test('replay file import rejects malformed UTF-8 and clears the previous report',async()=>{
+  const ui=playground(), input=ui.element('replay-file');
+  const suite=JSON.stringify({schemaVersion:1,cases:[{id:'café',steps:[{evidence:presets[0].data}]}]});
+  const importFile=async bytes=>{
+    input.files=[new Blob([bytes])];
+    input.dispatchEvent(new Event('change'));
+    await new Promise(resolve=>setImmediate(resolve));
+  };
+  await importFile('\uFEFF'+suite);
+  assert.equal(ui.element('replay-results').children[0].children[0].textContent,'café');
+  assert.equal(ui.element('replay-json').disabled,false);
+  const malformed=Buffer.from(suite);
+  malformed[malformed.indexOf('é')+1]=0x20;
+  await importFile(malformed);
+  assert.match(ui.element('replay-status').textContent,/UTF-8/);
+  assert.equal(ui.element('replay-results').children.length,0);
+  assert.equal(ui.element('replay-json').disabled,true);
+  assert.equal(ui.element('replay-markdown').disabled,true);
 });
