@@ -28,7 +28,7 @@ test('documented shadow route is separate from primary grouping',()=>{
   assert.match(yaml,/max_alerts: 0/);
 });
 
-test('pinned sender delivers 101 firing/resolved identities and preserves primary grouping',
+test('pinned sender preserves primary grouping while shadow rejects oversized and truncated batches',
   {skip:!tools,timeout:90000},async()=>{
   const binary=resolve(tools,'alertmanager'),amtool=resolve(tools,'amtool');
   const pinned=JSON.parse(readFileSync(new URL('../examples/images.lock.json',import.meta.url))).alertmanager.version.slice(1);
@@ -54,7 +54,8 @@ test('pinned sender delivers 101 firing/resolved identities and preserves primar
       assert.equal(matched.status,0,matched.stdout+matched.stderr);
     }
   }finally{rmSync(routingDirectory,{recursive:true,force:true});}
-  for(const bounded of [false,true]){
+  for(const mode of ['oversized','truncated','bounded']){
+    const bounded=mode==='bounded';
     const directory=mkdtempSync(join(tmpdir(),'alert-route-')),store=openStore(join(directory,'state.db'));
     const token='synthetic-route-token-'.repeat(3),headers={Authorization:`Bearer ${token}`};
     const primary=[],shadow=[],config={selector:{alertname:'Api400Spike',service:'example-api'},prometheus:{url:'http://127.0.0.1:1',queries:{}}};
@@ -82,6 +83,7 @@ test('pinned sender delivers 101 firing/resolved identities and preserves primar
         .replace('/etc/alertmanager/alert-lab.token',tokenFile)
         .replaceAll('group_wait: 30s','group_wait: 1s').replaceAll('group_interval: 5m','group_interval: 1s');
       if(!bounded)yaml=yaml.replace("group_by: ['...']","group_by: ['alertname']");
+      if(mode==='truncated')yaml=yaml.replace('max_alerts: 0','max_alerts: 100');
       const file=join(directory,'alertmanager.yml');writeFileSync(file,yaml);
       const checked=spawnSync(amtool,['check-config',file],{encoding:'utf8'});
       assert.equal(checked.status,0,checked.stderr+checked.stdout);
@@ -106,16 +108,30 @@ test('pinned sender delivers 101 firing/resolved identities and preserves primar
       assert.equal(new Set(source.alerts.map(a=>a.labels.instance)).size,101);
       const expected=source.alerts.map(a=>validateWebhook({...source,alerts:[a]})[0].id).sort();
       if(!bounded){
-        await until(()=>shadow.some(b=>b.status===400));
-        const rejected=shadow.find(b=>b.status===400&&b.body.alerts.length===101&&b.body.truncatedAlerts===0);
-        assert.ok(rejected);
+        const omitted=mode==='truncated'?1:0;
+        const matches=batch=>batch.body.alerts.length===101-omitted&&batch.body.truncatedAlerts===omitted;
+        await until(()=>shadow.some(matches));
+        const rejected=shadow.find(matches);
+        assert.equal(rejected.status,400);
+        // The 100 delivered members are valid. Only the omission makes this batch invalid.
+        if(omitted)assert.equal(validateWebhook({...rejected.body,truncatedAlerts:0}).length,100);
         await until(()=>/unrecoverable/i.test(logs));
         process.kill('SIGTERM');await once(process,'exit');process=undefined;
         // Earlier smaller snapshots may have arrived before the rejected batch.
         const before=await episodes();assert.ok(before.length<expected.length);
         assert.ok(before.every(a=>expected.includes(a.id)));
-        assert.equal((await fetch(serviceUrl+'/v1/webhooks/alertmanager',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(rejected.body)})).status,400);
+        const replay=url=>fetch(url+'/v1/webhooks/alertmanager',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(rejected.body)});
+        assert.equal((await replay(serviceUrl)).status,400);
         assert.deepEqual(await episodes(),before);
+        if(omitted){
+          // A replay against the original store could deduplicate writes from the first rejection.
+          const fresh=openStore(':memory:'),receiver=makeServer({store:fresh,config,token});
+          try{
+            const url=await listen(receiver);
+            assert.equal((await replay(url)).status,400);
+            assert.equal(fresh.list(0,100).length,0);
+          }finally{await close(receiver);fresh.close();}
+        }
         continue;
       }
       await until(async()=>(await episodes()).length===101);
