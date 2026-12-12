@@ -1,6 +1,8 @@
 # Internal shadow-service operations
 
-This runbook covers the container/Helm deployment only. The anonymous public MCP Worker has separate [operations](mcp/OPERATIONS.md), with no SQLite database, ingestion token or Prometheus connector. See the [roadmap](ROADMAP.md) for planned work.
+This runbook covers the container and chart on `main`. For the published release, use the [v0.1.4 runbook](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/OPERATIONS.md). The [queued v0.1.7 revision](https://github.com/m1ngshum/alert-lab/tree/8eb3b8b87d8f2307d7972fd08f549bd51a3ca685) also predates the trusted-schema change, `absoluteFormOrigins`, the 64 MiB scratch limit and the optional NetworkPolicy. Check the [release and runtime boundaries](SECURITY.md#release-and-runtime-boundaries) before relying on these controls.
+
+The anonymous public MCP Worker has separate [operations](mcp/OPERATIONS.md), with no SQLite database, ingestion token or Prometheus connector. See the [roadmap](ROADMAP.md) for planned work.
 
 Alert Lab is a single-replica shadow service. Keep primary paging unchanged. Monitor pod readiness, `storage_write_failed`/`worker_failed` events, PVC capacity and growing unresolved episodes. Logs contain event names and episode IDs, not tokens, queries or evidence. API evidence and the database can still be sensitive; apply cluster storage encryption and restricted access appropriate to your environment.
 
@@ -76,6 +78,8 @@ pod="$(kubectl -n alert-lab get pod -l app.kubernetes.io/instance=alert-lab -o j
 kubectl -n alert-lab exec "$pod" -- node bin/backup.mjs /data/backup.db
 ```
 
+With `SQLITE_USE_URI=1`, the backup command on `main` accepts the service's existing `DB_PATH`, including `file:/data/alert-lab.db?mode=rw`. It opens the source read-only using `mode=ro` because [SQLite URI access modes](https://www.sqlite.org/c3ref/open.html) cannot grant more access than the connection flags allow. A missing source still fails the backup.
+
 After the backup command succeeds, download from the same pod. The local filesystem must support hard links.
 
 ```sh
@@ -107,7 +111,9 @@ Back up first. Review image digest, chart diff, policy version and schema compat
 
 Before upgrading from schema 1 or 2, or changing the alert selector, Prometheus URL, query mappings, or Prometheus credential, let the original deployment receive source resolutions for every firing episode. An episode may still be firing after its last policy decision. Check `source_status` on all pages of `GET /v1/episodes` and keep resolution delivery enabled.
 
-Once drained, pause delivery at the receiver boundary while keeping Alertmanager retries enabled. Confirm there are still no firing episodes and verify a final backup in the original schema before switching images. After a Prometheus Secret value change, explicitly restart the replica and verify readiness before resuming delivery. The process reads the Secret at startup and fails to start if a configured token file is blank or contains whitespace, control, or non-ASCII characters. For intentional anonymous access, omit `prometheusCredentials.existingSecret` in Helm or leave `PROMETHEUS_TOKEN_FILE` unset when running directly.
+Once drained, pause delivery at the receiver boundary while keeping Alertmanager retries enabled. Confirm there are still no firing episodes and verify a final backup in the original schema before switching images. After a Prometheus Secret value change, explicitly restart the replica and verify readiness before resuming delivery.
+
+On `main`, the service reads token files at startup and trims surrounding whitespace, including a final newline. The service token must then contain 32–512 visible ASCII characters. A configured Prometheus token must contain at least one visible ASCII character. Embedded whitespace, control characters and non-ASCII characters in either trimmed token prevent startup. For intentional anonymous access to Prometheus, omit `prometheusCredentials.existingSecret` in Helm or leave `PROMETHEUS_TOKEN_FILE` unset when running directly.
 
 If startup reports a configuration conflict, restore the previous configuration and credential so the service can resume. If an upgrade refuses to start because episodes are still firing, the database keeps its original schema version. Redeploy the previous image with its original configuration on the same PVC, resolve the firing episodes, and retry the change. If the source cannot send resolutions, retain the old database for history and start the new configuration on a separate PVC.
 

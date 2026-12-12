@@ -26,7 +26,7 @@ function normalizeStartTime(value) {
   return {precise,millis,aligned:digits.endsWith('000000')};
 }
 export function validateWebhook(body) {
-  if (!body || body.version!=='4' || !Array.isArray(body.alerts) || body.alerts.length<1 || body.alerts.length>100 || !Number.isInteger(body.truncatedAlerts ?? 0) || (body.truncatedAlerts ?? 0)!==0) throw new Error('Expected a complete Alertmanager v4 batch of 1–100 alerts.');
+  if (!body || body.version!=='4' || !Array.isArray(body.alerts) || body.alerts.length<1 || body.alerts.length>100 || (body.truncatedAlerts!==undefined && body.truncatedAlerts!==0)) throw new Error('Expected a complete Alertmanager v4 batch of 1–100 alerts.');
   return body.alerts.map(alert => {
     if (!alert || !['firing','resolved'].includes(alert.status) || typeof alert.fingerprint!=='string' || alert.fingerprint.length!==16 || !/^[a-fA-F0-9]{16}$/.test(alert.fingerprint) || !alert.labels || typeof alert.labels!=='object' || Array.isArray(alert.labels) || !Object.entries(alert.labels).every(([k,v])=>k.length<=200&&typeof v==='string'&&v.length<=1000)) throw new Error('Invalid alert identity, status or labels.');
     const {precise,millis,aligned}=normalizeStartTime(alert.startsAt);
