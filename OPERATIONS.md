@@ -101,7 +101,10 @@ Store the backup securely off the PVC and remove the on-volume copy after verify
 
 ## Restore
 
-Stop ingestion and scale the deployment to zero. Preserve the current database and its `-wal`/`-shm` files for rollback. Restore the verified backup as `/data/alert-lab.db` using an administrative maintenance pod mounting the same PVC; ensure UID/GID 1000 ownership and mode 0600. Do not retain WAL/SHM files from the replaced database. Start one replica and verify readiness and episode history before restoring webhook delivery. Due rechecks resume from persisted state.
+1. Stop ingestion, scale the deployment to zero and wait for the pod to exit. Mount the same PVC in an administrative maintenance pod.
+2. Locate the database file the service opens. The default is `/data/alert-lab.db`. If you set `DB_PATH`, use the corresponding file on the volume. For example, with `SQLITE_USE_URI=1` and `DB_PATH=file:/data/history.db?mode=rw`, restore to `/data/history.db`. If the configured file is missing, a plain path can yield a healthy, empty database while `mode=rw` prevents startup.
+3. Move the current database and its `-wal` and `-shm` files together to a separate rollback location. Restore the verified backup at the identified path with UID/GID 1000 and mode 0600. Leave no old WAL or SHM files beside the restored database.
+4. Remove the maintenance pod and start one replica. Check readiness and compare episode IDs and source states in `GET /v1/episodes` against the backup across all pages before resuming webhook delivery. Account for startup cleanup of episodes completed more than seven days ago. Due rechecks resume from persisted state.
 
 The service rejects newer database schemas. Schema 3 marks the database as using precise timestamp identities so older writers refuse it. Advancing from schema 2 changes the SQLite version metadata without rewriting episodes or changing tables. Advancing from schema 1 also creates the evidence configuration record introduced in schema 2. Both paths preserve episode IDs, decisions, and replay.
 
