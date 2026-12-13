@@ -10,6 +10,7 @@ import {openStore,validateWebhook} from '../server/store.mjs';
 import {makeServer} from '../server/http.mjs';
 
 const example=new URL('../examples/alertmanager-shadow.yml',import.meta.url);
+const shadowOrigin='http://alert-lab.alert-lab.svc:8080';
 const tools=process.env.ALERT_LAB_AM_DIR;
 const pause=()=>new Promise(resolve=>setTimeout(resolve,100));
 async function until(check){
@@ -24,6 +25,7 @@ test('documented shadow route is separate from primary grouping',()=>{
   const yaml=readFileSync(example,'utf8');
   assert.match(yaml,/group_by: \['\.\.\.'\]/);
   assert.match(yaml,/continue: true/);
+  assert.ok(yaml.includes(`- url: ${shadowOrigin}/v1/webhooks/alertmanager\n`));
   assert.match(yaml,/send_resolved: true/);
   assert.match(yaml,/max_alerts: 0/);
 });
@@ -79,7 +81,7 @@ test('pinned sender preserves primary grouping while shadow rejects oversized an
       const tokenFile=join(directory,'token');writeFileSync(tokenFile,token,{mode:0o600});
       let yaml=readFileSync(example,'utf8')
         .replace('http://existing-primary:8080/webhook',primaryUrl)
-        .replace('http://alert-lab:8080',serviceUrl)
+        .replace(shadowOrigin,serviceUrl)
         .replace('/etc/alertmanager/alert-lab.token',tokenFile)
         .replaceAll('group_wait: 30s','group_wait: 1s').replaceAll('group_interval: 5m','group_interval: 1s');
       if(!bounded)yaml=yaml.replace("group_by: ['...']","group_by: ['alertname']");
