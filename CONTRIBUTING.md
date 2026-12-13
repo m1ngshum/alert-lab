@@ -10,9 +10,11 @@ Tool/action updates must update immutable pins and checksums. Avoid adding depen
 
 Root `npm test` covers the internal service, replay and playground/dogfood JS tests (`test/alertmanager-route.test.mjs` skips unless `ALERT_LAB_AM_DIR` is set after installing `alertmanager` and `amtool`). Also run `python3 -m unittest discover -s test -p "*_test.py"` for launcher, release-artifact and security-report unit tests, `npm run build:demo && diff -qr web dist` for public demo static-tree parity, and relevant chart assertions (`node scripts/chart-check.mjs`) and durability/integration checks (`python3 scripts/kind-test.py`) for container or chart changes.
 
-For the separate public MCP package, run from `mcp/`:
+On the default branch, `mcp/` currently contains only documentation. Publishing the implementation with dedicated hosted CI remains milestone M0.
 
-These commands require the separate implementation checkout; the default branch currently contains only the MCP documentation (not its source, package manifests or tooling). Publishing that implementation with dedicated hosted CI remains milestone M0.
+In the separate implementation checkout, verify that `mcp/package.json` has `"name": "alert-evidence-review"`. Without a local manifest, npm can select the root package. If the manifest is missing or the name differs, stop before running the commands below and report MCP coverage as unverified for that checkout.
+
+Run the MCP checks from `mcp/`:
 
 ```sh
 npm ci --ignore-scripts
