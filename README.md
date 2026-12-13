@@ -47,15 +47,37 @@ Use a patched Helm 4 client. CI and the lab guest bootstrap pin [Helm 4.3.3](htt
 
 Helm does not revalidate cached charts after an upgrade. If you used an affected Helm 4 client, review the path from `helm env HELM_CONTENT_CACHE` and follow [Helm’s guidance on clearing the content cache](https://github.com/helm/helm/security/advisories/GHSA-7jrj-346p-74mh) before reusing it.
 
-Create a namespace and a Secret using a token file containing 32–512 random visible ASCII characters without spaces. Unpadded base64url is one suitable alphabet. Do not place tokens in Helm values or command-line literals.
+Save this example as `my-values.yaml`. Adjust the selector to match your shadow route and use the Prometheus URL and queries for that service. Helm reads the service settings from `config`. Supplying the [evidence JSON](#evidence-configuration) at the top level can silently leave the default `AlertLabSpike` selector and empty queries in place.
+
+```yaml
+credentials:
+  existingSecret: alert-lab-auth
+config:
+  selector:
+    alertname: Api400Spike
+    service: example-api
+  prometheus:
+    url: http://prometheus.monitoring.svc:9090
+    queries:
+      cpu:
+        query: 'example_api_cpu_percent{service="example-api"}'
+        freshnessQuery: 'time() - timestamp(example_api_cpu_percent{service="example-api"})'
+        maxAgeSeconds: 120
+```
+
+Render the chart before installation. In the `alert-lab-config` ConfigMap, check that the `config.json` entry under `data` contains the intended selector, Prometheus URL and query mappings. For this example, expect both selector labels and the `cpu` mapping with its freshness query.
+
+```sh
+helm template alert-lab oci://ghcr.io/m1ngshum/charts/alert-lab --version 0.1.4 -n alert-lab -f my-values.yaml
+```
+
+Review your kubeconfig and context before creating resources. Create a namespace and a Secret using a token file containing 32–512 random visible ASCII characters without spaces. Unpadded base64url is one suitable alphabet. Do not place tokens in Helm values or command-line literals.
 
 ```sh
 kubectl create namespace alert-lab
 kubectl -n alert-lab create secret generic alert-lab-auth --from-file=service-token=/private/path/service-token
-helm install alert-lab oci://ghcr.io/m1ngshum/charts/alert-lab --version 0.1.4 -n alert-lab --set credentials.existingSecret=alert-lab-auth -f my-values.yaml
+helm install alert-lab oci://ghcr.io/m1ngshum/charts/alert-lab --version 0.1.4 -n alert-lab -f my-values.yaml
 ```
-
-Review your kubeconfig/context before these user-run installation commands. The repository's automated kind test always uses its own isolated kubeconfig.
 
 The chart installs one replica with Recreate updates, a retained 1 GiB PVC and a ClusterIP service. No ingress, Kubernetes API access or generated credentials. Existing PVCs and Prometheus credential Secrets are supported; see the [v0.1.4 chart values](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/charts/alert-lab/values.yaml). Choose storage that supports [SQLite WAL](https://www.sqlite.org/wal.html#overview) and local filesystem locking. Avoid shared network filesystems such as NFS. Kubernetes 1.35+ and Helm 4 are the supported baseline; the integration test pins Kubernetes 1.37.
 
@@ -71,7 +93,9 @@ This trades grouped shadow notifications for more requests: 101 distinct alert i
 
 Before reload, run `amtool check-config` and use `amtool config routes test` to compare receiver selection against the original file. The wrapper changes the primary routes' group keys because Alertmanager includes the matcher path in each key. Existing notification history uses the old keys. On reload or rollback, active alerts can notify again, and downstream receivers that track incidents by group key may split an existing incident or miss its resolution. Test the transition with your actual receiver type in staging. Before wrapping or rolling back, wait for affected primary alerts to resolve, their resolution notifications to be delivered, and any downstream incidents to close. If group-key continuity is required, keep the primary tree in place and feed a separate shadow Alertmanager from the same alert source. See the pinned [group-key implementation](https://github.com/prometheus/alertmanager/blob/v0.35.1/dispatch/route.go) and [notification history lookup](https://github.com/prometheus/alertmanager/blob/v0.35.1/notify/dedup_stage.go).
 
-Verify both receivers with synthetic firing and resolved alerts, following all episode-list pages and comparing the full fingerprint/start-time set. The pinned-sender regression uses 101 selected identities plus an unrelated primary-only alert and verifies primary grouping, final source states, and a 503 retry:
+Before relying on shadow delivery, send one fresh synthetic firing alert with the configured labels through the route in staging. HTTP 202 can include ignored alerts. For a first delivery containing just that new alert, expect `accepted: 1` and `ignored: 0` if you can inspect the webhook response. Use the [authenticated API](#episodes-and-api) to follow all pages of `GET /v1/episodes`, then confirm the normalized `starts_at`, stored labels and `source_status` in `GET /v1/episodes/{id}`. Send the matching resolution and verify that the same episode changes from `firing` to `resolved`. Check primary delivery independently. For multiple alerts, compare the fingerprints and start times in the synthetic webhook deliveries with the sender’s expected set. The episode API exposes the derived ID and start time, so retain the synthetic identities for reconciliation.
+
+The pinned-sender regression uses 101 selected identities plus an unrelated primary-only alert. It checks distinct fingerprints, primary grouping, final source states and a 503 retry.
 
 ```sh
 python3 scripts/install-tools.py alertmanager amtool
@@ -83,6 +107,8 @@ The test uses loopback, temporary synthetic credentials/storage and a standalone
 Watch Alertmanager notification failures and its logs; an HTTP 400/413 is a terminal notification failure, not a retryable queue. Invalid or truncated batches write nothing, but earlier smaller snapshots may already have stored some episodes; a partial list is not proof of complete delivery. Storage/capacity failures return 503 for sender retry. On unsupported grouping or payload errors, fix and validate the shadow route before reloading, then reconcile missed fingerprint/start-time identities and source status against the authoritative source. Reload alone does not restore a dropped delivery. Arrange replay of known complete source events through the authenticated webhook under operator control; do not invent resolutions or treat a missing episode as healthy. If a missed resolution cannot be reconstructed, keep the incomplete history explicit. Existing paging remains the operational path throughout recovery.
 
 ## Evidence configuration
+
+The JSON below is the service configuration. For Helm, put its contents under `config` in [the installation values](#install-the-service).
 
 One deployment has one exact-match alert-label selector and one fixed Prometheus base URL. Each mapping needs `query`, `freshnessQuery` and `maxAgeSeconds` (1–3600). Queries never come from alerts and cannot interpolate labels. Scope every query to the same service/traffic window represented by the configured selector; deploy separately for other services.
 
