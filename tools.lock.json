@@ -10,8 +10,8 @@
       "sha": "949feb2413d6458794dcd2491c4babbbce0c15c1"
     },
     "github/codeql-action": {
-      "version": "v4.39.5",
-      "sha": "915412ff23e8b7659517e607487dbeae018f2934"
+      "version": "v4.39.6",
+      "sha": "819595899d1cfe1cc8699600736abce75d59edb3"
     },
     "docker/setup-qemu-action": {
       "version": "v4.4.0",
