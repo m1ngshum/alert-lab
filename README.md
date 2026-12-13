@@ -81,7 +81,9 @@ helm install alert-lab oci://ghcr.io/m1ngshum/charts/alert-lab --version 0.1.4 -
 
 The chart installs one replica with Recreate updates, a retained 1 GiB PVC and a ClusterIP service. No ingress, Kubernetes API access or generated credentials. Existing PVCs and Prometheus credential Secrets are supported; see the [v0.1.4 chart values](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/charts/alert-lab/values.yaml). Choose storage that supports [SQLite WAL](https://www.sqlite.org/wal.html#overview) and local filesystem locking. Avoid shared network filesystems such as NFS. Kubernetes 1.35+ and Helm 4 are the supported baseline; the integration test pins Kubernetes 1.37.
 
-Use the [bounded shadow-route example](examples/alertmanager-shadow.yml) when adding the authenticated Alertmanager webhook. Mount its copy of the bearer token at the example's `credentials_file` path. The sample uses plain HTTP. Protect bearer tokens in transit on both the webhook and authenticated Prometheus connections, for example with a TLS gateway and verified upstream certificates. Keep your existing primary receiver and grouping; Alert Lab must not become your sole notification receiver.
+The [bounded shadow-route example](examples/alertmanager-shadow.yml) targets `alert-lab.alert-lab.svc:8080` for the Service and namespace created above. With standard Linux Pod DNS, an Alertmanager in `monitoring` can use this address across namespaces. The short name `alert-lab` looks up a Service in the sender’s own namespace. Use it only when both run in the same namespace. If you change the release name or namespace, update the destination to match and [verify DNS from the sender](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#namespaces-of-services) before sending credentials or evidence.
+
+Mount the bearer token at the example's `credentials_file` path. The sample uses plain HTTP. Protect bearer tokens in transit on both the webhook and authenticated Prometheus connections, for example with a TLS gateway and verified upstream certificates. Keep your existing primary receiver and grouping. Alert Lab must not become your sole notification receiver.
 
 ### Bound the shadow route independently
 
@@ -95,9 +97,10 @@ Before reload, run `amtool check-config` and use `amtool config routes test` to 
 
 Before relying on shadow delivery, send one fresh synthetic firing alert with the configured labels through the route in staging. HTTP 202 can include ignored alerts. For a first delivery containing just that new alert, expect `accepted: 1` and `ignored: 0` if you can inspect the webhook response. Use the [authenticated API](#episodes-and-api) to follow all pages of `GET /v1/episodes`, then confirm the normalized `starts_at`, stored labels and `source_status` in `GET /v1/episodes/{id}`. Send the matching resolution and verify that the same episode changes from `firing` to `resolved`. Check primary delivery independently. For multiple alerts, compare the fingerprints and start times in the synthetic webhook deliveries with the sender’s expected set. The episode API exposes the derived ID and start time, so retain the synthetic identities for reconciliation.
 
-The pinned-sender regression uses 101 selected identities plus an unrelated primary-only alert. It checks distinct fingerprints, primary grouping, final source states and a 503 retry.
+The pinned-sender regression uses 101 selected identities plus an unrelated primary-only alert. It checks distinct fingerprints, primary grouping, final source states and a 503 retry. Run it from the repository root with the [pinned Node](.node-version) and [npm](package.json) versions.
 
 ```sh
+npm ci
 python3 scripts/install-tools.py alertmanager amtool
 ALERT_LAB_AM_DIR="$PWD/.tools" node --test test/alertmanager-route.test.mjs
 ```

@@ -22,12 +22,12 @@ Alert Lab accepts complete batches of 1–100 alerts up to 1 MiB. Alertmanager's
 
 ## Restrict absolute-form HTTP requests
 
-If clients or a gateway send a full URL in the request line, set `absoluteFormOrigins` in the service JSON to list the origins this deployment serves. For example, these Helm values accept `GET http://alert-lab:8080/healthz HTTP/1.1` and reject requests for other origins.
+If clients or a gateway send a full URL in the request line, set `absoluteFormOrigins` in the service JSON to list the origins this deployment serves. For example, these Helm values accept `GET http://alert-lab.alert-lab.svc:8080/healthz HTTP/1.1` and reject requests for other origins.
 
 ```yaml
 config:
   absoluteFormOrigins:
-    - http://alert-lab:8080
+    - http://alert-lab.alert-lab.svc:8080
 ```
 
 Use a nonempty list of HTTP(S) origins with no trailing slash, credentials, wildcards, path, query or fragment. Invalid lists fail startup. The service compares scheme, host and effective port using [Node 26.15.0 URL origins](https://nodejs.org/download/release/v26.15.0/docs/api/url.html#urlorigin). Only list HTTPS origins behind a trusted TLS gateway that validates the original request and restricts direct access to the service.
