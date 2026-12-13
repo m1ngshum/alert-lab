@@ -34,7 +34,7 @@ limactl shell --workdir /home/lab alert-lab-dogfood
 
 ## Setup inside the guest
 
-Clone inside the VM, never mount your Mac checkout. Use a reviewed revision. During local development, selectively copy only lab sources/tests and the tool lock with `limactl copy`; do not copy credentials, home directories or Docker configuration.
+Clone inside the VM. Run guest commands from the repository root as `lab` with this checkout’s `.tools` on `PATH` in each terminal. Never mount your Mac checkout. Use a reviewed revision. During local development, selectively copy only lab sources/tests and the tool lock with `limactl copy`; do not copy credentials, home directories or Docker configuration.
 
 ```sh
 git clone https://github.com/m1ngshum/alert-lab.git
@@ -45,7 +45,7 @@ python3 examples/dogfood/lab.py up
 python3 examples/dogfood/lab.py status
 ```
 
-Bootstrap installs rootless Podman and enables lingering for `lab`, so the kind node survives terminal disconnects. The launcher refuses macOS, missing or changed VM/bootstrap markers, host mounts and forwarded agents. It forces guest-local rootless Podman and its own kubeconfig; ownership binds the guest, UID, provider, node ID and kubeconfig hash. Existing unowned or changed resources are refused. A failed cluster creation does not create an ownership record; inspect and remove only that failed lab node before retrying.
+Bootstrap installs rootless Podman and enables lingering for `lab`, so the kind node survives terminal disconnects. The Lima template disables host mounts and SSH agent forwarding. The launcher checks the guest identity and provisioning markers, refuses a present `/mnt/mac` path or a nonempty `SSH_AUTH_SOCK`, and does not detect mounts elsewhere. It forces guest-local rootless Podman and its own kubeconfig; ownership binds the guest, UID, provider, node ID and kubeconfig hash. Existing unowned or changed resources are refused. A failed cluster creation does not create an ownership record; inspect and remove only that failed lab node before retrying.
 
 ## Manual exercises
 
@@ -60,9 +60,9 @@ python3 examples/dogfood/lab.py scenario recovery
 python3 examples/dogfood/lab.py replay EPISODE_ID > replay.json
 ```
 
-To upgrade an existing lab to v0.1.4, let the old service record source resolution for every firing episode, pause delivery and verify a backup before running `lab.py up`. See the [upgrade procedure](../../OPERATIONS.md#upgrade-rollback-and-uninstall). The launcher reuses the existing token and PVC.
+To upgrade an existing lab to v0.1.4, let the old service record source resolution for every firing episode, pause delivery and verify a backup before running `python3 examples/dogfood/lab.py up`. See the [upgrade procedure](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/OPERATIONS.md#upgrade-rollback-and-uninstall). The launcher reuses the existing token and PVC.
 
-The `episodes` command returns up to 50 records in `items`. To continue, pass the returned `nextCursor` to `python3 examples/dogfood/lab.py episodes --cursor 50`, replacing `50` with the actual cursor. Repeat until `nextCursor` is `null`. Use the episode ID from any page with `lab.py replay`.
+The `episodes` command returns up to 50 records in `items`. To continue, pass the returned `nextCursor` to `python3 examples/dogfood/lab.py episodes --cursor 50`, replacing `50` with the actual cursor. Repeat until `nextCursor` is `null`. Use the episode ID from any page in place of `EPISODE_ID` in the replay command above.
 
 Replay the exported evidence inside the pinned container without installing Node on the Mac or VM:
 
@@ -79,17 +79,17 @@ Baseline/recovery emit valid requests; spike emits a mix of valid and deliberate
 
 Recovery clears the alert at its source; source resolution is separate from a healthy policy conclusion. Restarting Prometheus or Alertmanager can create a new source start time and therefore a separate episode; an earlier episode is not assumed resolved without its matching source event. Monitoring fixtures use disposable storage, while Alert Lab history uses its retained PVC.
 
-Run `lab.py tunnel` in a guest terminal. From a second Mac terminal with the same `LIMA_HOME`, forward only loopback using Lima's private generated SSH configuration:
+Run `python3 examples/dogfood/lab.py tunnel` in a guest terminal and leave it running. From a second Mac terminal with the same `LIMA_HOME`, forward only loopback using Lima's private generated SSH configuration:
 
 ```sh
 ssh -F "$LIMA_HOME/alert-lab-dogfood/ssh.config" -S none -o ForwardAgent=no -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -N -L 127.0.0.1:8780:127.0.0.1:8780 lima-alert-lab-dogfood
 ```
 
-Open `http://127.0.0.1:8780/`. Run `lab.py token` inside the guest and paste the sandbox-only token into the password field. The page keeps it in memory only; requests use the Authorization header. Do not put tokens in URLs, shell arguments, screenshots or committed files. Controls and episode/replay data require authentication; static UI/policy assets, `/healthz` and `/metrics` contain only public synthetic fixture information.
+Open `http://127.0.0.1:8780/`. Run `python3 examples/dogfood/lab.py token` in a second guest terminal and paste the sandbox-only token into the password field. The page keeps it in memory only; requests use the Authorization header. Do not put tokens in URLs, shell arguments, screenshots or committed files. Controls and episode/replay data require authentication; static UI/policy assets, `/healthz` and `/metrics` contain only public synthetic fixture information.
 
 The **Auto-refresh every 5 seconds** checkbox is enabled initially. Entering the token starts polling while the page is visible. The page follows newly discovered episodes; selecting an episode pins it until you click **Spike** again. **Refresh episodes** and **Run replay** remain available while auto-refresh is paused. **Load more episodes** reads the next page; auto-refresh also discovers subsequent pages without dropping the current selection.
 
-For the full workflow, click **Start ten-minute exercise**. It checks that prior episodes are resolved, starts a fresh spike, pins its new episode, waits for recorded `observe → observe → review` at counts `0 → 1 → 2`, requests recovery, waits for source resolution, then requests one ZIP download containing `replay.json` and `replay.md`. Keep this page open and visible. Token, episode, scenario and polling controls are locked during the exercise. **Cancel and recover** ends automation and requests recovery without automatic downloads; it becomes available after the startup request finishes. Cancellation does not claim source resolution until the timeline records it. Unexpected decisions, early resolution, request failures or a twenty-minute limit stop automation with recovery unconfirmed; use **Recovery** and check the timeline before retrying. Reloading/closing the page stops browser automation and does not recover the workload. A single archive avoids requesting multiple automatic files; browser restrictions can still block any download. If blocked, the report buttons remain available afterward.
+For the full workflow, click **Start ten-minute exercise**. It checks that prior episodes are resolved, starts a fresh spike, pins its new episode, waits for recorded `observe → observe → review` at counts `0 → 1 → 2`, automatically requests recovery when the policy recommends human review, waits for source resolution, then requests one ZIP download containing `replay.json` and `replay.md`. Keep this page open and visible. Token, episode, scenario and polling controls are locked during the exercise. **Cancel and recover** ends automation and requests recovery without automatic downloads; it becomes available after the startup request finishes. Cancellation does not claim source resolution until the timeline records it. Unexpected decisions, early resolution, request failures or a twenty-minute limit stop automation with recovery unconfirmed; use **Recovery** and check the timeline before retrying. Reloading/closing the page stops browser automation and does not recover the workload. A single archive avoids requesting multiple automatic files; browser restrictions can still block any download. If blocked, the report buttons remain available afterward.
 
 Click **Spike** and watch **Live timeline**: source start, recorded decisions with their service timestamps, and the next collection due time. Keep the spike active for ten minutes to see `observe → observe → review` at recheck counts `0 → 1 → 2`. The **Ten-minute exercise** progress bar advances only on recorded rechecks (`0/2`, `1/2`, `2/2`), with the latest recommendation alongside it. The live countdown estimates time until the service's persisted next collection due time using the browser clock; it does not schedule work. At zero it waits for recorded evidence. Paused, hidden or stale updates suppress the countdown; early source resolution keeps partial progress. Click **Recovery**; auto-refresh will show source resolution separately from the policy conclusion. Replay results and downloads update from the same recorded evidence without manual refresh. These are real five-minute collection intervals; the shared illustrative policy explanation may refer to simulated rechecks.
 
@@ -101,8 +101,8 @@ Download **Evidence JSON** (importable into the playground), **Report JSON** or 
 
 ## Stop, resume and destruction
 
-`lab.py stop` stops the owned kind node and preserves data; `lab.py up` starts it and reapplies the chart. From the Mac, `limactl stop alert-lab-dogfood` stops only this VM and preserves its disk. Resume with `limactl start alert-lab-dogfood`, enter the guest and run `lab.py up`. Re-establish both foreground tunnels after a VM/node restart. Verify `systemctl is-active alert-lab-egress` and `sudo nft list table inet alert_lab` after reboot.
+Run `python3 examples/dogfood/lab.py stop` to stop the owned kind node and preserve data. From the Mac, `limactl stop alert-lab-dogfood` stops only this VM and preserves its disk. Resume with `limactl start alert-lab-dogfood`, then enter the guest. After either type of stop, run `python3 examples/dogfood/lab.py up` to start the node and reapply the chart. Re-establish both foreground tunnels after a VM/node restart. Verify `systemctl is-active alert-lab-egress` and `sudo nft list table inet alert_lab` after reboot.
 
-`lab.py down --destroy` explicitly deletes the owned kind cluster and its lab history; it never targets another kubeconfig or cluster. `limactl delete alert-lab-dogfood` discards the dedicated VM's entire disk; use it only when you want to destroy the sandbox.
+`python3 examples/dogfood/lab.py down --destroy` explicitly deletes the owned kind cluster and its lab history. It uses the dedicated guest kubeconfig. `limactl delete alert-lab-dogfood` discards the dedicated VM's entire disk. Use it only when you want to destroy the sandbox.
 
 Guest logs: `kubectl --kubeconfig ~/.local/share/alert-lab-dogfood/kubeconfig --context kind-alert-lab-dogfood -n alert-lab-dogfood logs deployment/alert-lab` (or workload/prometheus/alertmanager). Test credentials and state live in the sandbox's private `~/.local/share/alert-lab-dogfood` directory and Kubernetes Secret.

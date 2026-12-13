@@ -13,4 +13,4 @@ sudo systemd-tmpfiles --create /etc/tmpfiles.d/alert-lab.conf
 podman system migrate
 printf '%s\n%s\n' alert-lab-dogfood "$(cat /etc/machine-id)" | sudo tee /etc/alert-lab-dogfood >/dev/null
 python3 scripts/install-tools.py helm kind kubectl
-printf '%s\n' 'Bootstrap complete. Put this checkout/.tools on PATH and run examples/dogfood/lab.py up as lab.'
+printf '%s\n' 'Bootstrap complete. From the repository root as lab, add "$PWD/.tools" to PATH and run python3 examples/dogfood/lab.py up.'

@@ -287,7 +287,7 @@ async function advanceRun() {
     if(observed.source_status==='resolved') {
       exerciseRun=null;
       downloadArchive();
-      runStatus.textContent='Exercise complete: both rechecks and human review recorded; source resolved. ZIP download requested with JSON and Markdown reports. Use the report buttons if your browser blocked it.';
+      runStatus.textContent='Exercise complete. Both rechecks recorded. Human review recommended. Source resolved. ZIP download requested with JSON and Markdown reports. Use the report buttons if your browser blocked it.';
     }
     return;
   }
@@ -296,7 +296,7 @@ async function advanceRun() {
   if(recorded.length===3&&recorded.every((row,i)=>row.evidence.rechecks===i&&row.decision.kind===(i===2?'review':'observe'))&&report?.totals.failed===0) {
     await request('/scenario/recovery','POST');
     running.phase='recovering';
-    runStatus.textContent='Human review recorded. Recovery requested; waiting for source resolution before downloads.';
+    runStatus.textContent='Human review recommended. Recovery requested. Waiting for source resolution before downloads.';
   } else if(recorded.at(-1)?.decision.kind!=='observe'&&recorded.length)throw new Error('Unexpected policy conclusion; automatic exercise stopped.');
 }
 run.addEventListener('click',()=>perform('Replaying recorded evidence…',loadDetail));

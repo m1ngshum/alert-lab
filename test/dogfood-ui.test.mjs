@@ -104,17 +104,18 @@ test('early resolution retains partial exercise progress',async()=>{
  assert.match(e['exercise-state'].textContent,/0\/2.*source resolved before both rechecks/);assert.match(e.countdown.textContent,/no further recheck/);
 });
 
-test('one-click run pins a fresh episode, waits for recorded review, recovers and downloads exactly once',async()=>{
+test('one-click run pins a fresh episode, waits for a review recommendation, recovers and downloads exactly once',async()=>{
  const b=browser(),e=b.elements;e.token.value='sandbox-only';b.resolve();await e['auto-run'].fire('click');
  assert.equal(b.calls.filter(call=>call.path==='/scenario/spike').length,1);assert.equal(e.token.disabled,true);assert.equal(e.auto.disabled,true);
  b.firing();b.add();await b.tick();assert.equal(e.episode.value,b.other);assert.equal(b.saved.length,0);
  b.advance(300000);b.setCount(2);await b.tick();assert.equal(b.calls.filter(call=>call.path==='/scenario/recovery').length,0);
  b.advance(300000);b.setCount(3);await b.tick();assert.equal(b.calls.filter(call=>call.path==='/scenario/recovery').length,1);assert.equal(b.saved.length,0);
+ assert.match(e['run-status'].textContent,/human review recommended/i);
  b.resolve();await b.tick();assert.deepEqual(b.saved,['alert-lab-'+b.other+'-reports.zip']);
  const zip=Buffer.from(await b.blobs[0].arrayBuffer()),entries={};let offset=0;
  while(zip.readUInt32LE(offset)===0x04034b50){const size=zip.readUInt32LE(offset+18),length=zip.readUInt16LE(offset+26),name=zip.subarray(offset+30,offset+30+length).toString(),body=zip.subarray(offset+30+length,offset+30+length+size);assert.equal(zip.readUInt32LE(offset+14),crc32(body));entries[name]=body.toString();offset+=30+length+size;}
  assert.deepEqual(Object.keys(entries),['replay.json','replay.md']);const exported=JSON.parse(entries['replay.json']);assert.equal(exported.cases[0].id,b.other);assert.equal(exported.totals.passed,3);assert.equal(entries['replay.md'],markdown(exported));assert.equal(zip.readUInt32LE(offset),0x02014b50);assert.equal(zip.readUInt32LE(zip.length-22),0x06054b50);assert.equal(zip.readUInt32LE(zip.length-6),offset);
- await b.tick();assert.equal(b.saved.length,1);assert.equal(e.token.disabled,false);assert.match(e['run-status'].textContent,/Exercise complete/);
+ await b.tick();assert.equal(b.saved.length,1);assert.equal(e.token.disabled,false);assert.match(e['run-status'].textContent,/Exercise complete.*human review recommended/i);
 });
 test('one-click refuses an existing spike; cancel recovers without downloads',async()=>{
  const b=browser(),e=b.elements;e.token.value='sandbox-only';await e['auto-run'].fire('click');

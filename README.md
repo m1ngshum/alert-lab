@@ -134,11 +134,11 @@ Resolved source events cancel rechecks and are retained independently of policy 
 
 ## Local Kubernetes verification
 
-Requires a running Docker daemon, Python 3, kubectl and a patched Helm 4 client on `PATH`. Use a separate tool directory so an older Helm in `.tools` does not take precedence:
+The kind installer supports Linux amd64 and arm64, and macOS arm64. Start Docker and put the [pinned Node version](.node-version), Python 3, kubectl and a patched Helm 4 client on `PATH`. Install kind in a separate directory so an older Helm in `.tools` does not take precedence.
 
 ```sh
 helm version --short
-ALERT_LAB_TOOLS="$PWD/.tools/verify" python3 scripts/install-tools.py kind trivy gitleaks
+ALERT_LAB_TOOLS="$PWD/.tools/verify" python3 scripts/install-tools.py kind
 PATH="$PWD/.tools/verify:$PATH" node scripts/chart-check.mjs
 docker build -t alert-lab:local .
 PATH="$PWD/.tools/verify:$PATH" python3 scripts/kind-test.py
