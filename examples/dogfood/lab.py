@@ -121,7 +121,7 @@ def up():
     run(['helm','upgrade','--install','alert-lab',str(chart),'--kubeconfig',str(STATE/'kubeconfig'),'--kube-context','kind-'+NAME,'-n',NS,'-f',str(path),'--wait','--timeout','240s'])
     for name,_,_,_,_ in components:kube('rollout','status','deployment/'+name,'--timeout=180s')
     wait_service()
-    print('Lab ready. Run: lab.py tunnel; lab.py token. Real five-minute rechecks; spike for >=10 minutes.')
+    print('Lab ready. From the repository root in separate guest terminals, run python3 examples/dogfood/lab.py tunnel and python3 examples/dogfood/lab.py token. Keep the spike active for at least ten minutes for two real rechecks.')
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=['up','status','down','stop','tunnel','token','scenario','episodes','replay','restart']);parser.add_argument('value',nargs='?');parser.add_argument('--destroy',action='store_true')
