@@ -16,7 +16,7 @@
   "dependencies": {
     "better-sqlite3": "13.2.0"
   },
-  "packageManager": "npm@12.2.2",
+  "packageManager": "npm@12.2.3",
   "allowScripts": {
     "better-sqlite3": true
   }
