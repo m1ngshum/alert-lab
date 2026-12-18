@@ -74,10 +74,13 @@ helm template alert-lab oci://ghcr.io/m1ngshum/charts/alert-lab --version 0.1.7 
 When a chart is available with a verified patched image, set `ALERT_LAB_CHART_VERSION` to its version and render that chart with the same values before installing. Review your kubeconfig and context before creating resources. Create a namespace and a Secret using a token file containing 32–512 random visible ASCII characters without spaces. Unpadded base64url is one suitable alphabet. Do not place tokens in Helm values or command-line literals.
 
 ```sh
-: "${ALERT_LAB_CHART_VERSION:?Set this to a chart version with a verified patched image}"
-kubectl create namespace alert-lab
-kubectl -n alert-lab create secret generic alert-lab-auth --from-file=service-token=/private/path/service-token
-helm install alert-lab oci://ghcr.io/m1ngshum/charts/alert-lab --version "$ALERT_LAB_CHART_VERSION" -n alert-lab -f my-values.yaml
+(
+  set -e
+  : "${ALERT_LAB_CHART_VERSION:?Set this to a chart version with a verified patched image}"
+  kubectl create namespace alert-lab
+  kubectl -n alert-lab create secret generic alert-lab-auth --from-file=service-token=/private/path/service-token
+  helm install alert-lab oci://ghcr.io/m1ngshum/charts/alert-lab --version "$ALERT_LAB_CHART_VERSION" -n alert-lab -f my-values.yaml
+)
 ```
 
 The chart installs one replica with Recreate updates, a retained 1 GiB PVC and a ClusterIP service. No ingress, Kubernetes API access or generated credentials. Existing PVCs and Prometheus credential Secrets are supported. Choose storage that supports [SQLite WAL](https://www.sqlite.org/wal.html#overview) and local filesystem locking. Avoid shared network filesystems such as NFS. Kubernetes 1.35+ and Helm 4 are the supported baseline. The integration test pins Kubernetes 1.37. [v0.1.7 chart source values](https://github.com/m1ngshum/alert-lab/blob/v0.1.7/charts/alert-lab/values.yaml)

@@ -4,7 +4,7 @@ Release guidance refreshed 18 December 2026 against the published v0.1.7 artifac
 
 | Document | Purpose and review result |
 | --- | --- |
-| [README](README.md) | Public playground, replay contract, v0.1.7 install commands and bounded shadow-route guide. |
+| [README](README.md) | Public playground, replay contract, v0.1.7 chart inspection, patched-image installation guidance and bounded shadow-route guide. |
 | [Roadmap](ROADMAP.md) | Published service releases, separate optional internal Jev and public MCP tracks, acceptance gates and deferred work. |
 | [Contributing](CONTRIBUTING.md) | Regression, policy-preservation and CI expectations (Node, Python, demo static-tree parity and chart/security checks). No incidental automation of operational actions. |
 | [Operations](OPERATIONS.md) | Backup/restore, single-replica/PVC lifecycle, shadow-route boundaries, schema-3/legacy timestamp handling and protected artifact publishing with a v0.1.7 verification example. |

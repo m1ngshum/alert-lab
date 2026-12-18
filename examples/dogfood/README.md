@@ -4,7 +4,7 @@ This lab runs the published v0.1.4 image and chart with real Prometheus, Alertma
 
 Each `up` pulls and checksum-verifies the v0.1.4 chart before changing the fixture. The chart, synthetic workload and offline replay use the same v0.1.4 image digest. See the [service installation guide](../../README.md#install-the-service) for the published v0.1.7 artifacts and patched-image guidance.
 
-The lab's pinned Node.js 26.13.0 build falls in the affected range for CVE-2026-143945. Treat the setup and exercise commands below as reference until the launcher pins a patched image. [Node.js advisory](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability)
+The lab's pinned Node.js 26.13.0 build falls in the affected range for CVE-2026-143945. Treat the setup, upgrade, resume and exercise commands below as historical reference until the launcher has verified patched chart and image pins. You can still recover an active synthetic spike in an already-running lab and stop the lab to preserve its data. [Node.js advisory](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability)
 
 ## Host isolation
 
@@ -62,7 +62,7 @@ python3 examples/dogfood/lab.py scenario recovery
 python3 examples/dogfood/lab.py replay EPISODE_ID > replay.json
 ```
 
-To upgrade an existing lab to v0.1.4, let the old service record source resolution for every firing episode, pause delivery and verify a backup before running `python3 examples/dogfood/lab.py up`. See the [upgrade procedure](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/OPERATIONS.md#upgrade-rollback-and-uninstall). The launcher reuses the existing token and PVC.
+The historical v0.1.4 upgrade procedure required source resolution for every firing episode, paused delivery and a verified backup before the launcher reapplied the chart. The launcher reused the existing token and PVC. Wait for verified patched chart and image pins before upgrading the lab. [Historical v0.1.4 upgrade procedure](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/OPERATIONS.md#upgrade-rollback-and-uninstall)
 
 The `episodes` command returns up to 50 records in `items`. To continue, pass the returned `nextCursor` to `python3 examples/dogfood/lab.py episodes --cursor 50`, replacing `50` with the actual cursor. Repeat until `nextCursor` is `null`. Use the episode ID from any page in place of `EPISODE_ID` in the replay command above.
 
@@ -103,7 +103,9 @@ Download **Evidence JSON** (importable into the playground), **Report JSON** or 
 
 ## Stop, resume and destruction
 
-Run `python3 examples/dogfood/lab.py stop` to stop the owned kind node and preserve data. From the Mac, `limactl stop alert-lab-dogfood` stops only this VM and preserves its disk. Resume with `limactl start alert-lab-dogfood`, then enter the guest. After either type of stop, run `python3 examples/dogfood/lab.py up` to start the node and reapply the chart. Re-establish both foreground tunnels after a VM/node restart. Verify `systemctl is-active alert-lab-egress` and `sudo nft list table inet alert_lab` after reboot.
+Run `python3 examples/dogfood/lab.py stop` to stop the owned kind node and preserve data. From the Mac, `limactl stop alert-lab-dogfood` stops only this VM and preserves its disk.
+
+Wait for verified patched chart and image pins before resuming the VM or running `python3 examples/dogfood/lab.py up`. The historical resume sequence started the VM with `limactl start alert-lab-dogfood` if needed, then ran `up` inside the guest to start the node and reapply the chart. It also re-established both foreground tunnels and checked `systemctl is-active alert-lab-egress` and `sudo nft list table inet alert_lab` after reboot.
 
 `python3 examples/dogfood/lab.py down --destroy` explicitly deletes the owned kind cluster and its lab history. It uses the dedicated guest kubeconfig. `limactl delete alert-lab-dogfood` discards the dedicated VM's entire disk. Use it only when you want to destroy the sandbox.
 
