@@ -1,4 +1,4 @@
-FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS node-build
+FROM node:26.15.1-trixie-slim@sha256:733cc443cf6497f7bbaa3e522c0367f36a806b53713eae68cbc28bfbc5e8849b AS node-build
 # Keep copied libraries discoverable by vulnerability scanners, with their licenses.
 RUN mkdir -p /runtime/usr/lib /runtime/var/lib/dpkg/status.d /runtime/usr/share/doc && \
     for package in libatomic1 libgcc-s1 libstdc++6; do \
