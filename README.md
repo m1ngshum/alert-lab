@@ -37,11 +37,11 @@ The isolated [remote MCP service and plugin package](mcp/README.md) replay suppl
 
 The [roadmap](ROADMAP.md) tracks source/release automation, monitoring, capacity, recovery and a host pilot. The public MCP Worker has a separate [operations runbook](mcp/OPERATIONS.md); SQLite/Helm instructions below apply only to the internal service.
 
-The latest published OCI image is `ghcr.io/m1ngshum/alert-lab:0.1.4` (Linux amd64/arm64), and the latest published chart is `oci://ghcr.io/m1ngshum/charts/alert-lab`, version `0.1.4` (see [GitHub Releases](https://github.com/m1ngshum/alert-lab/releases); `0.1.7` is prepared on `main` and not yet published). Pin the image digest from the release for reproducible installations.
+**Use a patched image for installations and upgrades.** Alert Lab v0.1.7 ships Node.js 26.15.0, which is affected by the critical CVE-2026-143945. Use an Alert Lab image built with Node.js 26.15.1 or later on the 26.x line, and verify its build receipt before deploying. For an existing deployment, follow the upgrade and backup guidance below once a patched artifact is available. [Node.js advisory](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability)
 
-For the v0.1.4 install below, use the tagged [evidence configuration](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/README.md#evidence-configuration), [backup](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/OPERATIONS.md#backup), and [upgrade and rollback](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/OPERATIONS.md#upgrade-rollback-and-uninstall) instructions. Before upgrading, resolve all firing episodes under the previous version, verify a pre-upgrade backup, and review the release’s per-architecture security reports.
+The published v0.1.7 image is `ghcr.io/m1ngshum/alert-lab:0.1.7` (Linux amd64/arm64). The `0.1.7` chart at `oci://ghcr.io/m1ngshum/charts/alert-lab` pins that image by digest. [v0.1.7 release](https://github.com/m1ngshum/alert-lab/releases/tag/v0.1.7)
 
-The v0.1.4 backup command opens the final path on the PVC before copying. Wait for the command to succeed before exporting the file, since an interrupted backup can leave an incomplete file at that path. The [main runbook](OPERATIONS.md#backup) describes atomic publication of the completed on-volume backup.
+Before upgrading, resolve all firing episodes under the previous version, verify a pre-upgrade backup, and review the release’s per-architecture security reports. Follow the [v0.1.7 backup](https://github.com/m1ngshum/alert-lab/blob/v0.1.7/OPERATIONS.md#backup) and [upgrade and rollback](https://github.com/m1ngshum/alert-lab/blob/v0.1.7/OPERATIONS.md#upgrade-rollback-and-uninstall) procedures.
 
 Use a patched Helm 4 client. CI and the lab guest bootstrap pin [Helm 4.3.3](https://helm.sh/blog/security-release-v4.3.3-v3.22.2/) in [tools.lock.json](tools.lock.json). Check `helm version --short` on existing installations. Updating the checkout does not upgrade an installed client.
 
@@ -65,21 +65,22 @@ config:
         maxAgeSeconds: 120
 ```
 
-Render the chart before installation. In the `alert-lab-config` ConfigMap, check that the `config.json` entry under `data` contains the intended selector, Prometheus URL and query mappings. For this example, expect both selector labels and the `cpu` mapping with its freshness query.
+The v0.1.7 example below renders the chart locally for inspection. Check the `config.json` entry under `data` in the `alert-lab-config` ConfigMap for both selector labels, the Prometheus URL and the `cpu` mapping with its freshness query.
 
 ```sh
-helm template alert-lab oci://ghcr.io/m1ngshum/charts/alert-lab --version 0.1.4 -n alert-lab -f my-values.yaml
+helm template alert-lab oci://ghcr.io/m1ngshum/charts/alert-lab --version 0.1.7 -n alert-lab -f my-values.yaml
 ```
 
-Review your kubeconfig and context before creating resources. Create a namespace and a Secret using a token file containing 32–512 random visible ASCII characters without spaces. Unpadded base64url is one suitable alphabet. Do not place tokens in Helm values or command-line literals.
+When a chart is available with a verified patched image, set `ALERT_LAB_CHART_VERSION` to its version and render that chart with the same values before installing. Review your kubeconfig and context before creating resources. Create a namespace and a Secret using a token file containing 32–512 random visible ASCII characters without spaces. Unpadded base64url is one suitable alphabet. Do not place tokens in Helm values or command-line literals.
 
 ```sh
+: "${ALERT_LAB_CHART_VERSION:?Set this to a chart version with a verified patched image}"
 kubectl create namespace alert-lab
 kubectl -n alert-lab create secret generic alert-lab-auth --from-file=service-token=/private/path/service-token
-helm install alert-lab oci://ghcr.io/m1ngshum/charts/alert-lab --version 0.1.4 -n alert-lab -f my-values.yaml
+helm install alert-lab oci://ghcr.io/m1ngshum/charts/alert-lab --version "$ALERT_LAB_CHART_VERSION" -n alert-lab -f my-values.yaml
 ```
 
-The chart installs one replica with Recreate updates, a retained 1 GiB PVC and a ClusterIP service. No ingress, Kubernetes API access or generated credentials. Existing PVCs and Prometheus credential Secrets are supported; see the [v0.1.4 chart values](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/charts/alert-lab/values.yaml). Choose storage that supports [SQLite WAL](https://www.sqlite.org/wal.html#overview) and local filesystem locking. Avoid shared network filesystems such as NFS. Kubernetes 1.35+ and Helm 4 are the supported baseline; the integration test pins Kubernetes 1.37.
+The chart installs one replica with Recreate updates, a retained 1 GiB PVC and a ClusterIP service. No ingress, Kubernetes API access or generated credentials. Existing PVCs and Prometheus credential Secrets are supported. Choose storage that supports [SQLite WAL](https://www.sqlite.org/wal.html#overview) and local filesystem locking. Avoid shared network filesystems such as NFS. Kubernetes 1.35+ and Helm 4 are the supported baseline. The integration test pins Kubernetes 1.37. [v0.1.7 chart source values](https://github.com/m1ngshum/alert-lab/blob/v0.1.7/charts/alert-lab/values.yaml)
 
 The [bounded shadow-route example](examples/alertmanager-shadow.yml) targets `alert-lab.alert-lab.svc:8080` for the Service and namespace created above. With standard Linux Pod DNS, an Alertmanager in `monitoring` can use this address across namespaces. The short name `alert-lab` looks up a Service in the sender’s own namespace. Use it only when both run in the same namespace. If you change the release name or namespace, update the destination to match and [verify DNS from the sender](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#namespaces-of-services) before sending credentials or evidence.
 
@@ -133,7 +134,7 @@ One deployment has one exact-match alert-label selector and one fixed Prometheus
 
 Query results must contain one finite scalar or one instant-vector float sample with a decimal value. Histograms and responses with warnings or info annotations are rejected. `freshnessQuery` returns **source data age in seconds**. Account for original samples when using aggregations/recording rules; their evaluation timestamp alone does not establish freshness. Negative age, old data, ambiguity, failure or missing mappings remain unknown and require review. Requests have individual timeouts, a total collection budget and response-size limits; redirects are rejected and TLS validation stays enabled.
 
-If a proxy sits in front of Prometheus, allow the request method your version uses for `/api/v1/query` under the configured base URL. The published v0.1.4 collector uses `GET` with the expression in the `query` URL parameter. The collector on `main` uses form-encoded `POST` with the expression in the request body to avoid URL length limits.
+If a proxy sits in front of Prometheus, allow form-encoded `POST` to `/api/v1/query` under the configured base URL for v0.1.7. The collector sends the expression in the request body to avoid URL length limits. The v0.1.4 collector uses `GET` with the expression in the `query` URL parameter.
 
 Numeric fields: `rate`, `success`, `cpu`, `memory` are percentages (0–100); `latency` is p95 milliseconds (0–10,000). Boolean fields: `logs`, `samples`, `metrics`, `journeys` accept 0/1. Categorical fields require an explicit `values` map, such as `{"0":"unknown","1":"suspicious","2":"confirmed"}` for `security`. Supported categories are visible in the playground. `consistency` is `consistent` or `conflicting`. The service supplies the recheck count and policy-only classifier gate internally; no inference occurs.
 
@@ -143,7 +144,7 @@ Do not configure constant healthy evidence in real deployments. An available met
 
 `POST /v1/webhooks/alertmanager` accepts complete v4 batches of 1–100 alerts, up to 1 MiB. Accepted state and pending work are committed before HTTP 202. Invalid/truncated batches fail validation; storage failure or capacity exhaustion returns 503 so Alertmanager can retry.
 
-[Alertmanager v0.35.1](https://github.com/prometheus/alertmanager/blob/v0.35.1/notify/webhook/webhook.go) sends `"truncatedAlerts": 0` for a complete batch. On `main`, an explicit `null`, nonnumeric or nonzero count returns HTTP 400 without storing any alerts. The receiver still accepts an omitted count for compatibility.
+[Alertmanager v0.35.1](https://github.com/prometheus/alertmanager/blob/v0.35.1/notify/webhook/webhook.go) sends `"truncatedAlerts": 0` for a complete batch. In v0.1.7, an explicit `null`, nonnumeric or nonzero count returns HTTP 400 without storing any alerts. The receiver still accepts an omitted count for compatibility.
 
 All `/v1/` endpoints require `Authorization: Bearer <token>`:
 

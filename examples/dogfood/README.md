@@ -2,7 +2,9 @@
 
 This lab runs the published v0.1.4 image and chart with real Prometheus, Alertmanager and an authenticated synthetic workload. It keeps real five-minute rechecks and persistent SQLite history. Everything is synthetic; security/rejection/journey evidence describes only the instrumented self-generated workload, never your Mac or production traffic.
 
-Each `up` pulls and checksum-verifies the published chart before changing the fixture. The chart, synthetic workload and offline replay use the same pinned image digest.
+Each `up` pulls and checksum-verifies the v0.1.4 chart before changing the fixture. The chart, synthetic workload and offline replay use the same v0.1.4 image digest. See the [service installation guide](../../README.md#install-the-service) for the published v0.1.7 artifacts and patched-image guidance.
+
+The lab's pinned Node.js 26.13.0 build falls in the affected range for CVE-2026-143945. Treat the setup and exercise commands below as reference until the launcher pins a patched image. [Node.js advisory](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability)
 
 ## Host isolation
 
