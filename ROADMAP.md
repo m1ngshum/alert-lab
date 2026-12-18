@@ -1,12 +1,12 @@
 # Alert Lab roadmap
 
-Service and release status reviewed 12 December 2026. This roadmap separates delivered behavior from future work; it does not authorize implementation, paid API calls, merges, deployments or releases. Owner: m1ngshum.
+Service and release status reviewed 18 December 2026. This roadmap separates delivered behavior from future work; it does not authorize implementation, paid API calls, merges, deployments or releases. Owner: m1ngshum.
 
 ## Delivered baseline
 
 - Public synthetic browser-local playground with five scenarios, deterministic policy, JSON import and replay/export; CLI shares the policy and replay schema.
 - Published `v0.1.4` internal Alertmanager/Prometheus shadow service (20 November 2026: `better-sqlite3` 13.2.0 / SQLite 3.54.1, nanosecond alert start times / schema 3, evidence configuration binding across restarts, bounded shadow-route guidance/regression), SQLite durability, bounded five-minute rechecks, container and Helm artifacts for Linux amd64/arm64. Residual image findings are disclosed in SECURITY.md and release inventories; it is not a zero-vulnerability release.
-- The queued `0.1.7` commit includes the Debian 13 `libc6` update. Subsequent [main CI](https://github.com/m1ngshum/alert-lab/actions/runs/48936105966) covers additional HTTP checks, SQLite trusted-schema restrictions, chart isolation options, build checks and Node 26.15.0. See [runtime pins by revision](SECURITY.md#release-and-runtime-boundaries). `v0.1.5` failed, `v0.1.6` is waiting on the `release` environment, and `v0.1.7` is pending behind `v0.1.6` (none of `v0.1.5`–`v0.1.7` are published).
+- Published `v0.1.7` on 18 December 2026 with Node 26.15.0, the Debian 13 `libc6` update, additional HTTP checks, SQLite trusted-schema restrictions and chart isolation options. Publication establishes availability of the image and chart. Deployment requires a separate rollout. [v0.1.7 release](https://github.com/m1ngshum/alert-lab/releases/tag/v0.1.7) · [Runtime pins and superseded runs](SECURITY.md#release-and-runtime-boundaries)
 - Isolated full-VM dogfood UI: timeline/countdown, one-click exercise, history, side-by-side changes and numeric deltas, JSON/Markdown/ZIP reports, plus episode cursor pagination (`--cursor`). The launcher pins the published v0.1.4 chart and image.
 - Homepage links to the public playground. No production alert-accuracy or paging-reduction claim is established.
 
@@ -35,7 +35,7 @@ The private Alert Lab Delivery Project tracks live status, blockers, acceptance 
 
 ### MCP recorded baseline
 
-- The internal service and OCI chart have a published `v0.1.4` release (with `v0.1.7` prepared on `main` and pending release). Their database, credentials, Prometheus collection and backup procedure do not apply to the public Worker.
+- The internal service and OCI chart have a published `v0.1.7` release. Their database, credentials, Prometheus collection and backup procedure do not apply to the public Worker. [v0.1.7 release](https://github.com/m1ngshum/alert-lab/releases/tag/v0.1.7)
 - Alert Evidence Review 0.1.0 was deployed to staging and production. Recorded 13–14 November checks include matching source receipts and seven passing synthetic SDK checks per environment. These are dated evidence, not continuous health or capacity assurance.
 - The plugin draft's metadata, skill and MCP scans passed on 14 November. The owner chose **ready without submitting**. No legal submission attestations were accepted; no review or publication is claimed.
 - The 14 November focused source/configuration review, including Astra, found no confirmed reachable vulnerability. That pass did not establish current live configuration parity, provider retention, adversarial-load resilience or native host behavior.

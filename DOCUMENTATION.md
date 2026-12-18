@@ -1,16 +1,16 @@
 # Documentation index and review
 
-Release, replay and deployment guidance checked 12 December 2026 against [product source](https://github.com/m1ngshum/alert-lab/tree/245b73d783922229b1ffd741b9ef24c1fa1151c0), GitHub release runs and published tags. The separate local MCP working tree remains at the 15 November 2026 reconciliation boundary. This is a documentation/source reconciliation, not a new security scan, architecture test, deployment or plugin submission.
+Release guidance refreshed 18 December 2026 against the published v0.1.7 artifacts and their source. The separate local MCP working tree remains at the 15 November 2026 reconciliation boundary. [v0.1.7 release](https://github.com/m1ngshum/alert-lab/releases/tag/v0.1.7) · [Release source](https://github.com/m1ngshum/alert-lab/tree/9cf4d47270e3b0b98c0a6fbc7852eeb06eaada74)
 
 | Document | Purpose and review result |
 | --- | --- |
-| [README](README.md) | Current public playground, replay contract, latest published release (`v0.1.4`) install commands (noting `v0.1.7` is prepared on `main` and not yet published), and bounded shadow-route guide. |
-| [Roadmap](ROADMAP.md) | Delivered `v0.1.4` baseline, pending release status on `main`, separate optional internal Jev and public MCP tracks, acceptance gates and deferred work. |
+| [README](README.md) | Public playground, replay contract, v0.1.7 chart inspection, patched-image installation guidance and bounded shadow-route guide. |
+| [Roadmap](ROADMAP.md) | Published service releases, separate optional internal Jev and public MCP tracks, acceptance gates and deferred work. |
 | [Contributing](CONTRIBUTING.md) | Regression, policy-preservation and CI expectations (Node, Python, demo static-tree parity and chart/security checks). No incidental automation of operational actions. |
-| [Operations](OPERATIONS.md) | Backup/restore, single-replica/PVC lifecycle, shadow-route boundary pointer, schema-3/legacy timestamp handling and protected artifact publishing (updated chart verification example to published `v0.1.4`). |
-| [Security](SECURITY.md) | Supported scope, dated `v0.1.0`–`v0.1.3` findings, [runtime pins by revision](SECURITY.md#release-and-runtime-boundaries), including Node `26.13.1` on the queued v0.1.7 commit and `26.15.0` on the later `main` revision. |
-| [Review record](REVIEW.md) | Historical Astra review and validation snapshots (6–12 November 2026). Earlier pending statements describe their dated candidate, not current release status. Publication of `v0.1.4` was verified through the GitHub release record; no historical review evidence rewritten. |
-| [Isolated lab](examples/dogfood/README.md) | Host isolation, real rechecks, UI/replay/comparison, cursor pagination and teardown. The 15 November review recorded the v0.1.2 pins and performed no host or VM operations. The launcher and offline replay now pin the published v0.1.4 artifacts. |
+| [Operations](OPERATIONS.md) | Backup/restore, single-replica/PVC lifecycle, shadow-route boundaries, schema-3/legacy timestamp handling and protected artifact publishing with a v0.1.7 verification example. |
+| [Security](SECURITY.md) | Supported scope, dated findings, [runtime pins by revision](SECURITY.md#release-and-runtime-boundaries), superseded release runs and the npm bootstrap. |
+| [Review record](REVIEW.md) | Historical Astra review and validation snapshots (6–12 November 2026). Each pending status describes the candidate reviewed on that date. |
+| [Isolated lab](examples/dogfood/README.md) | Host isolation, real rechecks, UI/replay/comparison, cursor pagination and teardown. The 15 November review recorded the v0.1.2 pins and performed no host or VM operations. The launcher pins the v0.1.4 chart and image, including the image used for offline replay. |
 
 ## Separate MCP/plugin documentation and implementation
 

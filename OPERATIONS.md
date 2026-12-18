@@ -1,8 +1,10 @@
 # Internal shadow-service operations
 
-This runbook covers the container and chart on `main`. For the published release, use the [v0.1.4 runbook](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/OPERATIONS.md). The [queued v0.1.7 revision](https://github.com/m1ngshum/alert-lab/tree/8eb3b8b87d8f2307d7972fd08f549bd51a3ca685) also predates the trusted-schema change, `absoluteFormOrigins`, the 64 MiB scratch limit and the optional NetworkPolicy. Check the [release and runtime boundaries](SECURITY.md#release-and-runtime-boundaries) before relying on these controls.
+This runbook covers the v0.1.7 container and chart. For older artifacts, use the runbook at the corresponding tag. [v0.1.4 runbook](https://github.com/m1ngshum/alert-lab/blob/v0.1.4/OPERATIONS.md)
 
-On that queued revision, a backup using `SQLITE_USE_URI=1` and a `file:` URI with `mode=rw` fails. The webhook treats a null `truncatedAlerts` count as zero, and kind cleanup can modify the host kubeconfig. [PR #83](https://github.com/m1ngshum/alert-lab/pull/83) corrected all three issues. Use the corrected scripts on `main` for local tests.
+Review the critical Node.js advisory before choosing an image for installation, upgrade or rollback. [Release and runtime boundaries](SECURITY.md#release-and-runtime-boundaries)
+
+Published v0.1.7 includes SQLite trusted-schema restrictions, `absoluteFormOrigins`, the 64 MiB scratch limit and the optional NetworkPolicy. It also includes fixes for backup of a `file:` URI with `mode=rw`, rejection of null `truncatedAlerts` counts and kind test cleanup using a dedicated kubeconfig. [Release and runtime boundaries](SECURITY.md#release-and-runtime-boundaries) · [PR #83](https://github.com/m1ngshum/alert-lab/pull/83)
 
 The anonymous public MCP Worker has separate [operations](mcp/OPERATIONS.md), with no SQLite database, ingestion token or Prometheus connector. See the [roadmap](ROADMAP.md) for planned work.
 
@@ -80,7 +82,7 @@ pod="$(kubectl -n alert-lab get pod -l app.kubernetes.io/instance=alert-lab -o j
 kubectl -n alert-lab exec "$pod" -- node bin/backup.mjs /data/backup.db
 ```
 
-With `SQLITE_USE_URI=1`, the backup command on `main` accepts the service's existing `DB_PATH`, including `file:/data/alert-lab.db?mode=rw`. It opens the source read-only using `mode=ro` because [SQLite URI access modes](https://www.sqlite.org/c3ref/open.html) cannot grant more access than the connection flags allow. A missing source still fails the backup.
+With `SQLITE_USE_URI=1`, the v0.1.7 backup command accepts the service's existing `DB_PATH`, including `file:/data/alert-lab.db?mode=rw`. It opens the source read-only using `mode=ro` because [SQLite URI access modes](https://www.sqlite.org/c3ref/open.html) cannot grant more access than the connection flags allow. A missing source still fails the backup.
 
 After the backup command succeeds, download from the same pod. The local filesystem must support hard links.
 
@@ -118,7 +120,7 @@ Before upgrading from schema 1 or 2, or changing the alert selector, Prometheus 
 
 Once drained, pause delivery at the receiver boundary while keeping Alertmanager retries enabled. Confirm there are still no firing episodes and verify a final backup in the original schema before switching images. After a Prometheus Secret value change, explicitly restart the replica and verify readiness before resuming delivery.
 
-On `main`, the service reads token files at startup and trims surrounding whitespace, including a final newline. The service token must then contain 32–512 visible ASCII characters. A configured Prometheus token must contain at least one visible ASCII character. Embedded whitespace, control characters and non-ASCII characters in either trimmed token prevent startup. For intentional anonymous access to Prometheus, omit `prometheusCredentials.existingSecret` in Helm or leave `PROMETHEUS_TOKEN_FILE` unset when running directly.
+The service reads token files at startup and trims surrounding whitespace, including a final newline. The service token must then contain 32–512 visible ASCII characters. A configured Prometheus token must contain at least one visible ASCII character. Embedded whitespace, control characters and non-ASCII characters in either trimmed token prevent startup. For intentional anonymous access to Prometheus, omit `prometheusCredentials.existingSecret` in Helm or leave `PROMETHEUS_TOKEN_FILE` unset when running directly.
 
 If startup reports a configuration conflict, restore the previous configuration and credential so the service can resume. If an upgrade refuses to start because episodes are still firing, the database keeps its original schema version. Redeploy the previous image with its original configuration on the same PVC, resolve the firing episodes, and retry the change. If the source cannot send resolutions, retain the old database for history and start the new configuration on a separate PVC.
 
@@ -136,7 +138,7 @@ If a finer-precision start falls in a legacy row's fingerprint and millisecond w
 
 ## Artifact verification
 
-Use the versioned image digest in the GitHub release. Native build jobs attest their tested Docker image archives. The publishing job verifies those archives against the same source commit and release workflow, loads and rechecks them, and promotes the exact images without rebuilding. GitHub provenance covers the final image index, chart, SBOMs and Node build receipts. Verify image provenance with `gh attestation verify oci://ghcr.io/m1ngshum/alert-lab@sha256:<digest> --repo m1ngshum/alert-lab`. Download a published release's chart archive (for example `alert-lab-0.1.4.tgz` for the latest published release `v0.1.4`) and verify it with `gh attestation verify alert-lab-0.1.4.tgz --repo m1ngshum/alert-lab`. The release includes readable CycloneDX inventories and `node-build-amd64.json` / `node-build-arm64.json` with source pins, tested binary hashes and regression results. See SECURITY.md for the Node and bundled zlib maintenance scope.
+Use the versioned image digest in the GitHub release. Native build jobs attest their tested Docker image archives. The publishing job verifies those archives against the same source commit and release workflow, loads and rechecks them, and promotes the exact images without rebuilding. GitHub provenance covers the final image index, chart, SBOMs and Node build receipts. Verify image provenance with `gh attestation verify oci://ghcr.io/m1ngshum/alert-lab@sha256:<digest> --repo m1ngshum/alert-lab`. Download the chart archive from the release and verify it locally. For v0.1.7, run `gh attestation verify alert-lab-0.1.7.tgz --repo m1ngshum/alert-lab`. The release includes readable CycloneDX inventories and `node-build-amd64.json` / `node-build-arm64.json` with source pins, tested binary hashes and regression results. See SECURITY.md for the Node and bundled zlib maintenance scope.
 
 ## Failed release recovery
 
