@@ -99,15 +99,18 @@ def capture(args):
         worker = payloads["worker.js"]
         build = json.loads(payloads["build.json"])
         source = build["sourceRevision"]
+        policy = build["policyVersion"]
         if (not re.fullmatch(args.commit + r"\+sha256:[0-9a-f]{64}", source)
                 or source.encode() not in worker or build["bytes"] != len(worker)):
             raise ValueError("Worker and build metadata disagree with the expected source.")
+        if not isinstance(policy, str) or not policy.strip():
+            raise ValueError("Build metadata lacks an expected policy version.")
         files = {}
         for name, data in payloads.items():
             (bundle / name).write_bytes(data)
             files[name] = {"bytes": len(data), "sha256": sha256(data)}
         receipt = {
-            "schema": 1, "sourceRevision": source, "pluginVersion": version,
+            "schema": 1, "sourceRevision": source, "policyVersion": policy, "pluginVersion": version,
             "toolchain": {tool: pins[tool] for tool in ("node", "npm")},
             "files": files, "assets": assets,
         }
@@ -129,8 +132,12 @@ def verify(args):
     if sha256(data) != args.receipt_sha256:
         raise ValueError("Trusted receipt SHA256 mismatch.")
     receipt = json.loads(data)
-    if (receipt["schema"] != 1
+    if not isinstance(receipt, dict):
+        raise ValueError("Unexpected receipt schema.")
+    policy = receipt.get("policyVersion")
+    if (type(receipt.get("schema")) is not int or receipt["schema"] != 1
             or not re.fullmatch(args.commit + r"\+sha256:[0-9a-f]{64}", receipt["sourceRevision"])
+            or not isinstance(policy, str) or not policy.strip()
             or set(receipt["files"]) != set(FILES)
             or set(receipt["assets"]) != set(ASSETS)):
         raise ValueError("Unexpected receipt schema or source revision.")
@@ -144,7 +151,7 @@ def verify(args):
     asset = asset_identity(args.target, args.asset, expected["sha256"])
     if asset != expected:
         raise ValueError(f"{args.target} asset metadata mismatch.")
-    print(json.dumps({"target": args.target, "sourceRevision": receipt["sourceRevision"],
+    print(json.dumps({"target": args.target, "sourceRevision": receipt["sourceRevision"], "policyVersion": policy,
                       "pluginVersion": receipt["pluginVersion"], "asset": asset,
                       "workerSha256": receipt["files"]["worker.js"]["sha256"],
                       "receiptSha256": args.receipt_sha256}))
