@@ -1,0 +1,25 @@
+{
+  "name": "alert-evidence-review",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "build": "node scripts/build.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "package": "node review/export.mjs && python3 scripts/package.py"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "agents": "0.33.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.0-beta.v.16",
+    "@modelcontextprotocol/client": "2.4.0",
+    "cf": "1.0.0-beta.31",
+    "esbuild": "0.28.2",
+    "vite": "8.3.8"
+  }
+}

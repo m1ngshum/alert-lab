@@ -6,9 +6,7 @@ Isolated anonymous HTTPS MCP service and portable plugin for supplied, sanitized
 
 ## Local checks
 
-The default branch currently contains only this documentation, not the Worker implementation, package manifests or tooling. The commands below apply to the separate implementation checkout. Publishing and validating that source, including dedicated hosted CI, is milestone M0 in [the roadmap](../ROADMAP.md).
-
-Use the pinned Node 26.13.0 and npm 12.2.2 toolchain from that implementation checkout. From this directory:
+This source baseline includes the Worker implementation, package manifests, synthetic tests and packaging scripts, excluding generated outputs, dependencies, the rendered recording and the public domain-ownership challenge file (those separate assets must be supplied for asset-inclusive deployments). CI uses the repository's pinned Node 26.15.0 and npm 12.2.3 toolchain (the original release receipt was built with Node 26.13.0 and npm 12.2.2). From this directory, after verifying `package.json` names `alert-evidence-review`:
 
 ```sh
 npm ci --ignore-scripts

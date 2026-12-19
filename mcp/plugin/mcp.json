@@ -1,0 +1,10 @@
+{
+  "$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers":{
+    "alert-evidence-review":{
+      "type":"streamable-http",
+      "url":"https://alert-evidence.m1ngshum.com/mcp",
+      "extensions":{"com.openai":{"auth":{"type":"none"}}}
+    }
+  }
+}

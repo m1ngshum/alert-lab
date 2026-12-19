@@ -63,15 +63,89 @@ jobs:
         run: |
           python3 scripts/install-tools.py helm kind
           PATH="$PWD/.tools:$PATH" python3 scripts/kind-test.py
+  mcp:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: {node-version: '26.15.0', package-manager-cache: false}
+      - run: python3 scripts/bootstrap-npm.py
+      - name: Verify MCP manifest identity
+        run: |
+          python3 - <<'EOF'
+          import json
+          from pathlib import Path
+
+          manifest_path = Path("mcp/package.json")
+          if manifest_path.is_symlink() or not manifest_path.is_file():
+              raise SystemExit("mcp/package.json is missing or not a regular file")
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          if manifest.get("name") != "alert-evidence-review":
+              raise SystemExit(f"Unexpected mcp/package.json name: {manifest.get('name')!r}")
+          EOF
+      - name: Install MCP dependencies
+        working-directory: mcp
+        run: npm ci --ignore-scripts
+      - name: Run MCP tests
+        working-directory: mcp
+        run: npm test
+      - name: Build MCP Worker
+        working-directory: mcp
+        run: npm run build
+      - name: Package MCP plugin and validate contents
+        working-directory: mcp
+        run: |
+          npm run package
+          python3 - <<'EOF'
+          import hashlib
+          import json
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          manifest = json.loads(Path("plugin/plugin.json").read_text(encoding="utf-8"))
+          archive_path = Path("dist") / f"alert-evidence-review-{manifest['version']}.zip"
+          expected_members = [
+              "plugin.json",
+              "mcp.json",
+              "LICENSE",
+              "assets/icon.svg",
+              "skills/alert-evidence-review/SKILL.md",
+              "skills/alert-evidence-review/references/example.json",
+          ]
+          with ZipFile(archive_path) as archive:
+              if archive.testzip() is not None:
+                  raise SystemExit("Corrupt ZIP member in plugin archive")
+              names = archive.namelist()
+              if names != expected_members:
+                  raise SystemExit(f"Unexpected archive members: {names!r}")
+              packaged = json.loads(archive.read("plugin.json").decode("utf-8"))
+              if packaged.get("name") != "alert-evidence-review":
+                  raise SystemExit(f"Unexpected plugin name: {packaged.get('name')!r}")
+              test_cases = packaged["extensions"]["com.openai"]["review"]["test_cases"]
+              if len(test_cases["positive"]) != 5 or len(test_cases["negative"]) != 3:
+                  raise SystemExit("Unexpected review test_cases counts")
+          worker_path = Path("dist/worker.js")
+          build_path = Path("dist/build.json")
+          if not worker_path.is_file() or not build_path.is_file():
+              raise SystemExit("Missing MCP build outputs")
+          print(json.dumps({
+              "archive": str(archive_path),
+              "archive_sha256": hashlib.sha256(archive_path.read_bytes()).hexdigest(),
+              "worker_sha256": hashlib.sha256(worker_path.read_bytes()).hexdigest(),
+          }))
+          EOF
   verify:
-    needs: [checks, runtime]
+    needs: [checks, mcp, runtime]
     if: always()
     runs-on: ubuntu-26.04
     steps:
       - env:
           CHECKS: ${{ needs.checks.result }}
+          MCP: ${{ needs.mcp.result }}
           RUNTIME: ${{ needs.runtime.result }}
-        run: test "$CHECKS" = success && test "$RUNTIME" = success
+        run: test "$CHECKS" = success && test "$MCP" = success && test "$RUNTIME" = success
   codeql:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
