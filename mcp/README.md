@@ -41,7 +41,7 @@ Keep deployment/version IDs and build/archive hashes in a local release receipt.
 - Retain five positive/three negative reviewer cases, a real demonstration URL and exact package identity. Refresh automated portal checks for changed inputs; prior passed scans do not establish external approval or publication.
 - Reviewer account: none; the endpoint is anonymous. Never put credentials or reviewer instructions in the package.
 
-Current recorded status is tracked in [REVIEW.md](REVIEW.md) and the release receipt. Existing root CI does not run this nested package; see [contribution checks](../CONTRIBUTING.md#validate-the-surface-you-change). Local SDK tests do not establish OpenAI-host compatibility, production reliability, freshness, or directory acceptance.
+Current recorded status is tracked in [REVIEW.md](REVIEW.md) and the release receipt. GitHub CI runs this nested package's install, tests, build and archive validation in a separate `mcp` job required by `verify`; root-only tests do not establish nested MCP coverage, and local results do not substitute for hosted CI evidence. See [contribution checks](../CONTRIBUTING.md#validate-the-surface-you-change). Local SDK tests do not establish OpenAI-host compatibility, production reliability, freshness, or directory acceptance.
 
 ## Public endpoint and reviewer access
 
