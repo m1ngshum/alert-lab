@@ -29,9 +29,9 @@ npm run build
 ./node_modules/.bin/cf deploy --dry-run --mode staging
 ```
 
-The dry run builds/validates without deployment; it does not prove remote bindings or asset preservation. The current release includes static recording/domain-proof assets: follow [Worker operations](OPERATIONS.md#before-a-release), since a code-only command is not a complete reproduction of that release. For an authorized rollout, validate staging first; use production mode only after exact-candidate Astra review. Run `npm run smoke -- https://alert-evidence-staging.m1ngshum.com/mcp`, then repeat against production. The SDK client checks discovery, policy reading, five positive cases and two schema rejections; the third negative case is host behavior and must be exercised separately.
+The dry run validates the local provider configuration. For release work, follow [Worker operations](OPERATIONS.md#build-and-retain-the-candidate) to capture one private bundle, pin its separate receipt, and verify the target's approved asset before each manual rollout. Stage the retained Worker first, obtain exact-candidate Astra review and production authorization, then promote the same Worker bytes and repeat the checks. The SDK smoke client checks discovery, policy reading, five positive cases and two schema rejections. Exercise the host-only negative case separately.
 
-Keep deployment/version IDs and build/archive hashes in a local release receipt. Roll back by deploying the previous known-good Worker version; do not change the MCP hostname in an existing submission. For the initial release, disabling its domain route is the emergency stop. The static playground and private service remain separate.
+Keep deployment and version IDs, hashes and recovery evidence with the trusted receipt. Roll back to the previous known-good version of the affected Worker. For the initial release, disabling its domain route is the emergency stop. The static playground and private service remain separate.
 
 ## Release gates
 
