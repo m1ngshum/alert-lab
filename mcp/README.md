@@ -6,9 +6,7 @@ Isolated anonymous HTTPS MCP service and portable plugin for supplied, sanitized
 
 ## Local checks
 
-The default branch currently contains only this documentation, not the Worker implementation, package manifests or tooling. The commands below apply to the separate implementation checkout. Publishing and validating that source, including dedicated hosted CI, is milestone M0 in [the roadmap](../ROADMAP.md).
-
-Use the pinned Node 26.13.0 and npm 12.2.2 toolchain from that implementation checkout. From this directory:
+This source baseline includes the Worker implementation, package manifests, synthetic tests and packaging scripts, excluding generated outputs, dependencies, the rendered recording and the public domain-ownership challenge file (those separate assets must be supplied for asset-inclusive deployments). CI uses the repository's pinned Node 26.15.0 and npm 12.2.3 toolchain (the original release receipt was built with Node 26.13.0 and npm 12.2.2). From this directory, after verifying `package.json` names `alert-evidence-review`:
 
 ```sh
 npm ci --ignore-scripts
@@ -43,7 +41,7 @@ Keep deployment/version IDs and build/archive hashes in a local release receipt.
 - Retain five positive/three negative reviewer cases, a real demonstration URL and exact package identity. Refresh automated portal checks for changed inputs; prior passed scans do not establish external approval or publication.
 - Reviewer account: none; the endpoint is anonymous. Never put credentials or reviewer instructions in the package.
 
-Current recorded status is tracked in [REVIEW.md](REVIEW.md) and the release receipt. Existing root CI does not run this nested package; see [contribution checks](../CONTRIBUTING.md#validate-the-surface-you-change). Local SDK tests do not establish OpenAI-host compatibility, production reliability, freshness, or directory acceptance.
+Current recorded status is tracked in [REVIEW.md](REVIEW.md) and the release receipt. GitHub CI runs this nested package's install, tests, build and archive validation in a separate `mcp` job required by `verify`; root-only tests do not establish nested MCP coverage, and local results do not substitute for hosted CI evidence. See [contribution checks](../CONTRIBUTING.md#validate-the-surface-you-change). Local SDK tests do not establish OpenAI-host compatibility, production reliability, freshness, or directory acceptance.
 
 ## Public endpoint and reviewer access
 

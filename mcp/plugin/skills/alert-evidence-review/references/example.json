@@ -1,0 +1,15 @@
+{
+  "schemaVersion":1,
+  "cases":[{
+    "id":"sanitized-window",
+    "steps":[{
+      "evidence":{
+        "rate":48,"success":99.9,"latency":250,"cpu":35,"memory":46,
+        "rejection":"expected","downstream":"healthy","security":"none",
+        "classifier":"normal","consistency":"consistent",
+        "samples":true,"logs":true,"metrics":true,"journeys":true,"rechecks":0
+      },
+      "expectedKind":"observe"
+    }]
+  }]
+}

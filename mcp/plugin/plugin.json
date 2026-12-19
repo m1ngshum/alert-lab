@@ -1,0 +1,26 @@
+{
+  "$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name":"alert-evidence-review",
+  "version":"0.1.0",
+  "description":"Replay sanitized HTTP-400/rejection evidence and compare deterministic reference-policy recommendations.",
+  "license":"MIT",
+  "keywords":["alerts","sre","evidence","replay"],
+  "extensions":{"com.openai":{
+    "interface":{
+      "displayName":"Alert Evidence Review",
+      "developerName":"HOK MING SHUM",
+      "shortDescription":"Replay alert evidence changes",
+      "longDescription":"Review your sanitized HTTP-400/rejection evidence under Alert Lab's disclosed illustrative reference policy. Replay normalized snapshots to inspect deterministic recommendations, reasons and expectation results, or compare two suites to see what changed. Missing evidence remains unknown. Reports include policy and source versions. This is advisory evidence review, not general incident diagnosis, live monitoring, production paging guidance or authorization to act. Classifier values and deadlines are simulated. No model or OpenAI API key is required by the service. Anonymous remote processing; no application evidence storage or body logging. Cloudflare operational metadata and your chat platform's retention policies still apply. Do not send secrets, raw logs or personal information. Community-maintained; not affiliated with or endorsed by OpenAI or Cloudflare.",
+      "category":"Developer Tools",
+      "websiteURL":"https://alert-evidence.m1ngshum.com/",
+      "supportURL":"https://alert-evidence.m1ngshum.com/support",
+      "privacyPolicyURL":"https://alert-evidence.m1ngshum.com/privacy",
+      "termsOfServiceURL":"https://alert-evidence.m1ngshum.com/terms",
+      "composerIcon":"./assets/icon.svg",
+      "logo":"./assets/icon.svg",
+      "defaultPrompt":["Review my sanitized HTTP-400 alert evidence using the reference policy.","Compare these two alert evidence suites and explain why the recommendation changed."]
+    },
+    "publication":{"release_notes":"Initial remote evidence replay and comparison tools; narrow HTTP-400/rejection reference policy."},
+    "review":{"demo_recording_url":"https://alert-evidence-staging.m1ngshum.com/reviewer-walkthrough.mp4"}
+  }}
+}

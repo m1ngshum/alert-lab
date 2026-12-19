@@ -22,7 +22,8 @@ class NodeToolchainTest(unittest.TestCase):
             rf"(?m)^FROM node:{version_pattern}-trixie-slim@sha256:[a-f0-9]{{64}} AS node-build$",
         )
         self.assertIn(f'NODE_VERSION = "{version}"', (ROOT / "netlify.toml").read_text())
-        for workflow in ("ci", "release"):
+        expected_counts = {"ci": 2, "release": 1}
+        for workflow, count in expected_counts.items():
             with self.subTest(workflow=workflow):
                 workflow_text = (ROOT / f".github/workflows/{workflow}.yml").read_text()
-                self.assertEqual(re.findall(r"\bnode-version: '([^']+)'", workflow_text), [version])
+                self.assertEqual(re.findall(r"\bnode-version: '([^']+)'", workflow_text), [version] * count)

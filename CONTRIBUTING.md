@@ -10,9 +10,7 @@ Tool/action updates must update immutable pins and checksums. Avoid adding depen
 
 Root `npm test` covers the internal service, replay and playground/dogfood JS tests (`test/alertmanager-route.test.mjs` skips unless `ALERT_LAB_AM_DIR` is set after installing `alertmanager` and `amtool`). Also run `python3 -m unittest discover -s test -p "*_test.py"` for launcher, release-artifact and security-report unit tests, `npm run build:demo && diff -qr web dist` for public demo static-tree parity, and relevant chart assertions (`node scripts/chart-check.mjs`) and durability/integration checks (`python3 scripts/kind-test.py`) for container or chart changes.
 
-On the default branch, `mcp/` currently contains only documentation. Publishing the implementation with dedicated hosted CI remains milestone M0.
-
-In the separate implementation checkout, verify that `mcp/package.json` has `"name": "alert-evidence-review"`. Without a local manifest, npm can select the root package. If the manifest is missing or the name differs, stop before running the commands below and report MCP coverage as unverified for that checkout.
+Verify that `mcp/package.json` has `"name": "alert-evidence-review"` before running nested npm commands. Without a local manifest, npm can select the root package. If the manifest is missing or the name differs, stop before running the commands below and report MCP coverage as unverified for that checkout.
 
 Run the MCP checks from `mcp/`:
 
@@ -25,4 +23,4 @@ npm run package
 
 `npm run package` regenerates the synthetic review cases before packaging. Changes to shared `web/policy.js` or `web/replay.js` require both root and MCP suites, with replay/expectation differences reviewed. Follow [MCP local checks](mcp/README.md#local-checks) and [Worker operations](mcp/OPERATIONS.md) for build receipts, dry runs and separately authorized runtime/deployment checks.
 
-The existing GitHub CI workflow does not yet install or run the nested MCP suite/build/package. A green root `verify` check therefore does not prove MCP coverage. Dedicated MCP CI is planned in the [roadmap](ROADMAP.md), not implemented by these instructions. Do not substitute local results for hosted checks or claim either proves native plugin-host behavior.
+GitHub CI runs the nested MCP suite/build/package in the dedicated `mcp` job, required by `verify`. Do not substitute local results for hosted checks or claim either proves native plugin-host behavior.
