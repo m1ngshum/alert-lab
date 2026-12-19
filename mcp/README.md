@@ -15,7 +15,7 @@ npm run build
 npm run package
 ```
 
-The build receipt includes the base Git revision plus a digest of the actual source and dependency lockfile. The archive has an explicit six-file allowlist and excludes service code, receipts, dependencies and credentials. The source manifest targets the deployed production endpoint; its directory package remains an unsubmitted draft by owner choice. Packaging regenerates review cases but does not verify current endpoint health or portal state.
+The build receipt includes the base Git revision, a digest of the actual source and dependency lockfile, and the built policy version. The archive has an explicit six-file allowlist and excludes service code, receipts, dependencies and credentials. The source manifest targets the deployed production endpoint; its directory package remains an unsubmitted draft by owner choice. Packaging regenerates review cases but does not verify current endpoint health or portal state.
 
 ## Deployment
 
@@ -29,13 +29,13 @@ npm run build
 ./node_modules/.bin/cf deploy --dry-run --mode staging
 ```
 
-The dry run builds/validates without deployment; it does not prove remote bindings or asset preservation. The current release includes static recording/domain-proof assets: follow [Worker operations](OPERATIONS.md#before-a-release), since a code-only command is not a complete reproduction of that release. For an authorized rollout, validate staging first; use production mode only after exact-candidate Astra review. Run `npm run smoke -- https://alert-evidence-staging.m1ngshum.com/mcp`, then repeat against production. The SDK client checks discovery, policy reading, five positive cases and two schema rejections; the third negative case is host behavior and must be exercised separately.
+The dry run validates the local provider configuration. For release work, follow [Worker operations](OPERATIONS.md#build-and-retain-the-candidate) to capture one private bundle, pin its separate receipt, and verify the target's approved asset before each manual rollout. Stage the retained Worker first, obtain exact-candidate Astra review and production authorization, then promote the same Worker bytes and repeat the checks. The SDK smoke client checks discovery, policy reading, five positive cases and two schema rejections. Exercise the host-only negative case separately.
 
-Keep deployment/version IDs and build/archive hashes in a local release receipt. Roll back by deploying the previous known-good Worker version; do not change the MCP hostname in an existing submission. For the initial release, disabling its domain route is the emergency stop. The static playground and private service remain separate.
+Keep deployment and version IDs, hashes and recovery evidence with the trusted receipt. Roll back to the previous known-good version of the affected Worker. For the initial release, disabling its domain route is the emergency stop. The static playground and private service remain separate.
 
 ## Release gates
 
-- Existing parent tests and MCP tests pass; actual workerd and remote client checks pass.
+- Run the parent Node and Python tests and MCP suite before staging. Verify the exact retained Worker in real loopback [workerd](OPERATIONS.md#run-the-retained-worker-locally) with all seven SDK cases. Repeat the receipt-bound client checks on each authorized remote target.
 - Public scope, support, privacy and terms pages identify the publisher. The owner approved the current terms/privacy; preserve that approval. Material changes require review. Legal directory-submission attestations are separate and have not been accepted.
 - No application body logs or evidence persistence. Cloudflare security/network metadata and chat-host retention still apply.
 - Retain five positive/three negative reviewer cases, a real demonstration URL and exact package identity. Refresh automated portal checks for changed inputs; prior passed scans do not establish external approval or publication.

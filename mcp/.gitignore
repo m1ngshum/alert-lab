@@ -6,3 +6,4 @@ dist/
 results/
 review/cases.json
 public/reviewer-walkthrough.mp4
+public/.well-known/openai-apps-challenge
