@@ -4,7 +4,7 @@ import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {copyFile,mkdtemp,mkdir,readFile,writeFile,rename,symlink,unlink,rm,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {delimiter,join} from 'node:path';
+import {delimiter,dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const script=fileURLToPath(new URL('../scripts/release.py',import.meta.url));
@@ -47,7 +47,7 @@ case "$*" in
 esac
 `,{mode:0o700});
 
-    const env={...process.env,PATH:bin+delimiter+process.env.PATH,
+    const env={...process.env,PATH:[bin,dirname(process.execPath),process.env.PATH].join(delimiter),
       GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',
       GIT_AUTHOR_DATE:'2000-01-01T00:00:00Z',GIT_COMMITTER_DATE:'2000-01-01T00:00:00Z'};
     function run(command,args,overrides){

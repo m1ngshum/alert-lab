@@ -3,6 +3,11 @@ import {lstat,mkdir,open,unlink} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import {cases} from '../review/cases.mjs';
 
+const expectedValidationIssues=[
+  'suite.cases.0.steps.0.evidence: Unrecognized key: "credentials"',
+  'suite.cases.0.steps.0.evidence.cpu: Too big: expected number to be <=100',
+];
+
 export async function runSmoke(client,receipt,expected) {
   const negatives=cases.negative.filter(item=>!item.hostOnly);
   assert.equal(cases.positive.length,5,'Expected five positive SDK cases');
@@ -24,8 +29,13 @@ export async function runSmoke(client,receipt,expected) {
   for (const item of [...cases.positive,...negatives]) {
     const started=performance.now();
     const response=await client.callTool({name:item.tool,arguments:item.input});
-    if (item.reject) assert.equal(response.isError,true,item.description);
-    else {
+    if (item.reject) {
+      assert.equal(response.isError,true,item.description);
+      const issue=expectedValidationIssues[negatives.indexOf(item)];
+      const message=`Input validation error: Invalid arguments for tool ${item.tool}: ${issue}`;
+      assert.ok(response.content?.some(part=>part.type==='text' && part.text===message),
+        `${item.description} Expected the case-specific SDK input validation error.`);
+    } else {
       assert.notEqual(response.isError,true,item.description);
       checkIdentity(response.structuredContent,item.description);
       const actual=item.tool === 'replay_evidence' ? response.structuredContent.report.cases[0].steps[0].decision.kind : response.structuredContent.changes[0].afterDecision.kind;
@@ -42,7 +52,7 @@ async function main() {
   if (!endpoint || !(/^https:\/\//.test(endpoint) || endpoint==='http://127.0.0.1:8788/mcp')
       || (release && (!/^[a-f0-9]{40}\+sha256:[a-f0-9]{64}$/.test(sourceRevision ?? '')
         || !policyVersion?.trim() || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(receiptName ?? '')
-        || receiptName==='latest-smoke' || extra.length))) {
+        || receiptName.toLowerCase()==='latest-smoke' || extra.length))) {
     throw new Error('Usage: npm run smoke -- ENDPOINT [SOURCE_REVISION POLICY_VERSION NEW_RECEIPT_NAME]');
   }
   const expected=release ? {sourceRevision,policyVersion} : undefined;
