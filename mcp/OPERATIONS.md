@@ -119,11 +119,92 @@ Require a successful exit and `passed: true` with seven passing checks in the ne
 
 Provider interfaces checked on 19 December 2026 using Cloudflare's direct upload, version, deployment and rollback documentation. The local helper uses the existing pinned npm and Node and opens no provider connections.
 
-## Monitoring to establish before broad launch
+## Private operational monitoring (disabled by default)
 
-Track availability, invocation errors, CPU, latency, traffic, quota use and rate-limit responses. External checks use synthetic evidence only. `/health` checks reachability/source identity; it does not exercise initialization, discovery, resource reading or tools. It cannot replace a complete MCP synthetic.
+`/health` checks reachability and `sourceRevision` only; it does not exercise MCP initialization, discovery, resource reads or tool validation, and cannot replace a full MCP synthetic check. `scripts/monitor.mjs` (`npm run monitor`) provides a stateless, disabled-by-default one-shot synthetic monitor and an offline failure-notification rehearsal using the pinned `@modelcontextprotocol/client` SDK and the synthetic cases in `review/cases.mjs` (`runSmoke`). No recurring schedule, external notification sender or Worker `observability` setting is enabled in this repository.
 
-Application observability/body logging is currently disabled. Design metrics and failure alerts without storing evidence, bodies, credentials or identifying labels. Review Cloudflare operational metadata and retention separately from application non-retention. A monitoring destination or recurring notification needs explicit setup authorization. Monitoring and alert delivery are not implemented or verified by this document.
+### Operator flow and local rehearsal
+
+1. **Offline failure-notification rehearsal (no network calls):** verify sanitized alert formatting, threshold handling and sink-failure exit escalation against the in-memory fake sink before any live check:
+
+   ```sh
+   npm run --silent monitor -- --rehearse-failure timeout
+   npm run --silent monitor -- --rehearse-failure rate_limited
+   npm run --silent monitor -- --rehearse-failure identity_mismatch
+   npm run --silent monitor -- --rehearse-failure sink_failure
+   ```
+
+2. **One-shot probe against loopback `workerd` or an authorized target:** probes stay disabled unless `ALERT_LAB_MONITOR_ENABLED=1` is set in the environment. Targets are restricted to the fixed names `local` (`http://127.0.0.1:<port>/mcp`, default port `8788`), `staging` (`https://alert-evidence-staging.m1ngshum.com/mcp`) and `production` (`https://alert-evidence.m1ngshum.com/mcp`); arbitrary URLs, redirects, off-endpoint fetches and SDK transport retries (`maxRetries: 0`) are refused. Supply `--source-revision` and `--policy-version` from the active trusted receipt to enforce deployment identity across `alert-lab://policy/current` and all five positive tool results:
+
+   ```sh
+   ALERT_LAB_MONITOR_ENABLED=1 npm run --silent monitor -- \
+     --target local \
+     --source-revision "$SOURCE_REVISION" \
+     --policy-version "$POLICY_VERSION"
+   ```
+
+   To rehearse alert generation against a local `workerd` failure without external sending, pass `--rehearse-sink` (accepted only with `--target local`), `--prior-failures` and `--failure-threshold`.
+
+3. **Deterministic thresholds, exit status and non-retention:**
+   - **Completeness:** requires MCP `initialize`, `notifications/initialized`, `tools/list` (`compare_replays`, `replay_evidence`), `resources/list`, `resources/read` (`alert-lab://policy/current`) and all `7` SDK tool checks (`5` positive replays/comparisons + `2` schema rejections), plus exact `sourceRevision` and `policyVersion` matches when supplied.
+   - **Timing:** fails with `latency_exceeded` when total duration exceeds `--max-latency-ms` (default `5000` ms) and aborts in-flight requests at `--timeout-ms` (default `10000` ms, bounded `50`–`30000` ms) with `timeout`, closing the client and transport in `finally`.
+   - **Alert gating:** integrity failures (`identity_mismatch`, `contract_mismatch`, `redirect_blocked`) use an immediate threshold of `1` (`critical`). Availability and performance failures (`timeout`, `latency_exceeded`, `rate_limited`, `http_error`, `transport_error`) default to `--failure-threshold 2` consecutive failed windows (`high`) to suppress single-window edge jitter.
+   - **Exit codes:** `0` (`ok`), `1` (`failed` probe or threshold breach), `2` (`disabled` by default or `invalid_config`), `3` (`alertStatus: "failed"` when an attached alert sink throws, times out or rejects).
+   - **Zero evidence persistence or raw-error emission:** `scripts/monitor.mjs` performs no filesystem writes, silences SDK console output and validates output records (`mcp_synthetic_status` and `mcp_synthetic_alert`) against fixed field and enum allowlists. Request/response bodies, synthetic evidence payloads, raw exceptions, revision SHAs, Ray/deployment/session IDs, credentials, arbitrary labels and full URLs are never logged or emitted.
+
+### Minimal aggregate metrics and actionable thresholds
+
+Keep `observability` disabled (`enabled: false`, `logs.enabled: false`, `invocationLogs: false`, `persist: false`, `traces.enabled: false` in [cloudflare.config.ts](cloudflare.config.ts)) and combine one-shot synthetic checks with Cloudflare's built-in aggregate metrics (no request or response bodies stored):
+
+| Signal | Aggregate source (bodies disabled) | Actionable threshold |
+| --- | --- | --- |
+| Traffic | Workers **Metrics** (`Invocations`, `Responses by status code`), GraphQL `workersInvocationsAdaptive` (`sum.requests`), Zone `httpRequestsAdaptiveGroups` | Unexpected sustained drop to `0` during active synthetic schedules, or unplanned surge toward daily Free quota. |
+| Errors | Synthetic `status: "failed"`, Workers **Metrics** (`Error rate`, `Errors by outcome`, HTTP `5xx`), GraphQL `workersInvocationsAdaptive` (`sum.errors`, `dimensions.status`) | Immediate (`1` run) on `identity_mismatch`, `contract_mismatch` or `redirect_blocked`; `2` consecutive failed synthetic windows; any `scriptThrewException` / `exceededResources` (`> 0`); or HTTP `5xx` rate `>= 1%` (with `>= 5` errors in `15` min). |
+| CPU and memory | Workers **Metrics** (`CPU time` P50/P90/P99, `Memory usage`), GraphQL `workersInvocationsAdaptive` (`quantiles.cpuTimeP50`, `cpuTimeP99`, `memoryUsageBytesP99`) | Warn at `cpuTimeP99 >= 7 ms` (`70%` of the `10 ms` Free per-invocation cap); critical at `>= 9 ms` or any Error `1102`. Warn at `memoryUsageBytesP99 >= 96 MiB` (`75%` of the `128 MB` isolate limit). |
+| Latency | Synthetic `elapsedMs`, Workers **Metrics** (`Request duration P99`, `Wall time P99`), GraphQL `workersInvocationsAdaptive` (`quantiles.wallTimeP99`) | Synthetic `elapsedMs > 5000 ms` (`latency_exceeded`) or `>= 10000 ms` (`timeout`); Worker `Request duration P99` or `wallTimeP99 >= 1000 ms` over `15` min. |
+| Quota (Workers Free) | Account-wide Worker request count vs `100,000` requests/day cap (`00:00 UTC` reset; exhaustion returns Cloudflare Error `1027`) | Warn at `>= 50,000` account Worker requests/day (`50%`); critical / abuse triage at `>= 80,000` requests/day (`80%`) or any Error `1027`. Static assets with `run_worker_first: false` are free and unlimited. |
+| `429` rate limits | Synthetic `failureCode: "rate_limited"` (`httpStatus: 429`), Workers **Metrics** (`httpResponseStatus = 429`), Zone `edgeResponseStatus = 429` | Any `429` on the serialized synthetic runner (schedule overlap or shared-NAT contention), or `429` responses `>= 10%` of `/mcp` requests (with `>= 30` in `15` min). |
+
+### Incident ownership and response
+
+- **Incident owner:** `m1ngshum` owns alert review, triage, rollback decisions and emergency-stop actions. No automated paging rotation, alert silencing or automatic remediation is used.
+- **Immediate integrity alerts (`critical`, `1` failed run — `identity_mismatch`, `contract_mismatch`, `redirect_blocked`):** halt any pending promotion, read back the active Cloudflare deployment/version, bindings, custom-domain routing and two-host BIC rule, and compare against the pinned release receipt. Roll back to the last known-good Worker version or disable the custom-domain route if integrity cannot be confirmed.
+- **Sustained availability/latency/quota alerts (`high`, `2` consecutive failed scheduled runs separated by `>= 60 s`, or `exitCode = 3` alert-sink failure):** check Cloudflare service status, account daily request usage (Error `1027`), CPU limit errors (Error `1102`), recent deployments and shared runner IP contention. Never enable body or header logging on live traffic to debug an incident; reproduce locally against `workerd` with synthetic inputs. If the notification sink fails (`exitCode = 3`), treat monitoring visibility as degraded and restore delivery before relying on scheduled checks.
+
+### Quota and rate-limit cost
+
+- **Exact MCP request count per run:** one complete synthetic run issues **`13` HTTP requests to `/mcp`** (`POST initialize` → `200`, `POST notifications/initialized` → `202`, SDK `GET /mcp` SSE probe → `405`, `POST tools/list` → `200`, `POST resources/list` → `200`, `POST resources/read` → `200`, and `7` `POST tools/call` requests → `200` for the five positive cases and two schema rejections).
+- **Per-IP rate-limit budget (`30` requests / `60` seconds per Cloudflare location):** `src/worker.js` evaluates `env.RATE_LIMITER.limit(...)` on `/mcp` before rejecting non-`POST` methods, so all `13` requests consume limiter tokens (`13 / 30` = **`43.3%`** of one client IP's 60-second allowance in that location). Two runs within 60 seconds consume `26 / 30` (`86.7%`), and three runs (`39 / 30`) self-induce HTTP `429`. Keep `maxRetries: 0`, serialize scheduled runs and wait at least **60 seconds** before any confirmation probe on the same target. Staging (`2026111301`) and production (`2026111302`) use separate limiter namespaces, but runners sharing a pooled NAT egress IP can still contend with concurrent callers.
+- **Daily Workers Free quota (`100,000` account-wide Worker requests/day):**
+  - Production every `15` minutes (`96` runs/day × `13` requests) = **`1,248` requests/day (`1.25%`)**.
+  - Optional staging drift check every `60` minutes (`24` runs/day × `13` requests) = **`312` requests/day (`0.31%`)**.
+  - Combined steady-state total = **`1,560` requests/day (`1.56%` of Free quota)**, leaving `98,440` requests/day (`98.44%`) for user traffic and other account Workers.
+
+### Limitations and missing data
+
+- **No dedicated dashboard counter for `ratelimit` bindings:** Cloudflare does not expose `RATE_LIMITER` binding counters in the dashboard, and its counts are approximate per location. Without enabling Workers Logs or adding a custom Analytics Engine binding, per-key and per-location limiter state is unavailable; only aggregate HTTP `429` status counts (which are adaptively sampled and combine Worker limiter `429`s with any edge/WAF `429`s) are observable.
+- **Sampling and aggregation delay:** `workersInvocationsAdaptive`, `httpRequestsAdaptiveGroups` and SQL API `events.*` datasets use adaptive sampling (unsampled individual events cannot be reconstructed), and short-window dashboard charts can lag by several minutes.
+- **Pre-Worker edge rejections:** requests blocked before Worker execution (WAF, DDoS, BIC Error `1010` on rule drift, or post-quota Error `1027`) do not record normal Worker execution metrics; external synthetic runs and zone HTTP status metrics are required to detect them.
+- **Free-plan platform constraints:** Workers Free enforces static caps (`100,000` requests/day, `10 ms` CPU/invocation) rather than usage-based billing spend alerts. Workers Trace Events Logpush requires Workers Paid, PagerDuty alert destinations require a Business or higher zone, and SQL API Monitor dataset availability depends on account/zone entitlements.
+- **Scope of synthetic checks:** SDK probes validate anonymous stateless HTTP MCP protocol, policy identity and deterministic replay/comparison behavior on synthetic fixtures; they do not validate native ChatGPT/Codex host UI rendering, host-only operational-action refusal or universal client-network reachability.
+
+### Proposed private destination and schedule (for owner decision only)
+
+No recurring job or live destination is configured. The concrete candidate below awaits explicit owner approval, private secret provisioning outside source control, and one controlled live failure-delivery test before activation:
+
+- **Proposed schedule:** run `ALERT_LAB_MONITOR_ENABLED=1 npm run --silent monitor` against **`production` every 15 minutes** (`*/15 * * * *` UTC, serialized single-concurrency runner, no sub-minute retry, `failureThreshold = 2` for transient categories and `1` for integrity mismatches), and against **`staging` on-demand before/after releases** plus an optional **60-minute** (`7 * * * *` UTC) low-rate drift check (`1,560` combined requests/day = `1.56%` of Free quota).
+- **Proposed private destination:** execute the monitor from a **private operator scheduler** (an owner-only private GitHub repository workflow or private timer host—never public `alert-lab` Actions where run logs and failure status are public) and deliver **only** the allowlisted `mcp_synthetic_alert` JSON upon threshold breach to an **owner-only private incoming webhook or verified owner email** stored exclusively in private secret custody, optionally paired with a Cloudflare account email notification / SQL API Monitor where live account dataset access is confirmed.
+
+### Cloudflare telemetry, retention and privacy assessment (checked 20 December 2026)
+
+Official Cloudflare documentation verified on **20 December 2026**:
+
+- **Aggregate metrics and retention:** the dashboard **Workers Metrics** tab (backed by the Analytics SQL API) retains selectable ranges up to **32 days**, and **Zone Workers Analytics** retains up to **30 days**. GraphQL `workersInvocationsAdaptive` queries aggregate invocation counts, errors, subrequests and CPU/wall/memory quantiles up to **3 months** back (in windows up to 1 month; `300` GraphQL queries per 5-minute user-token quota, `1,200` global API requests per 5 minutes). GraphQL `httpRequestsAdaptiveGroups` is available on all plans (including Free) with at least **31 days** of adaptively sampled retention. Aggregate metrics do not store request or response bodies. [Workers metrics and analytics](https://developers.cloudflare.com/workers/observability/metrics-and-analytics/) · [GraphQL Workers metrics](https://developers.cloudflare.com/analytics/graphql-api/tutorials/querying-workers-metrics/) · [GraphQL datasets](https://developers.cloudflare.com/analytics/graphql-api/features/data-sets/) · [GraphQL limits](https://developers.cloudflare.com/analytics/graphql-api/limits/) · [Analytics SQL API datasets](https://developers.cloudflare.com/analytics/sql-api/datasets/) · [SQL API limits](https://developers.cloudflare.com/analytics/sql-api/limits/)
+- **Plan limits, rate-limit bindings and notifications:** Workers Free includes **100,000 Worker requests/day** (account-wide, resetting `00:00 UTC`) and **10 ms CPU time per invocation**; static asset requests are free and unlimited, while Workers Trace Events Logpush is Workers Paid only. `ratelimit` bindings run on Free and Paid plans with approximate per-location counts and no native dashboard view. Cloudflare **Platform Notifications** and **Monitors** support email (up to 20 recipients) and webhook destinations across all plans; PagerDuty requires Business+, and monitor dataset selection is gated by account/zone plan availability. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) · [Rate Limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) · [Platform Notifications](https://developers.cloudflare.com/notifications/notification-available/) · [Monitors](https://developers.cloudflare.com/notifications/monitors/)
+- **Workers Observability metadata and 1 December 2026 retention model:** under Cloudflare Observability pricing effective **1 December 2026**, Free accounts share **0.5 GB/day** of ingestion with **7-day** default storage retention across Workers Logs, Workers Traces, Cloudflare Traces and Issues (ingestion halts when the daily 0.5 GB cap is hit and resumes at `00:00 UTC`). While Workers **Invocation Logs** (`$cloudflare.$metadata.type = "cf-worker-event"`) omit request bodies, response headers and response bodies, `$workers.event` and `$metadata` persist `request.url` (including query string), `request.method`, `request.headers`, `request.cf`, `response.status` and `rayId`/`traceId`/`requestId` for 7 days. Cloudflare explicitly warns that header/URL redaction is heuristic and can retain client IP addresses (such as `cf-connecting-ip`) and unmatched query parameters. [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) · [Cloudflare Observability pricing](https://developers.cloudflare.com/observability/pricing/)
+- **Comparison with approved `/privacy` language ([src/pages.js](src/pages.js)):** `/privacy` states that the application processes supplied JSON in memory, stores no evidence, logs no request/response bodies, and uses no accounts or analytics scripts, while disclosing that *"network identifiers may be processed for rate limiting, security and operational metadata under Cloudflare’s policies"* and *"Application non-retention does not mean universal zero retention."*
+  - **No `/privacy` change required for M2 aggregate + synthetic baseline:** keeping `observability` disabled (`false`) in `cloudflare.config.ts`, reading only Cloudflare's built-in aggregate metrics and running the external synthetic monitor with allowlisted non-identifying alert fields adds no application evidence storage, body logging or per-request log persistence. The existing owner-approved production `/privacy` and `/terms` disclosures remain accurate.
+  - **Material review required before enabling per-request telemetry:** turning on Workers Logs, Invocation Logs, Traces or Issues (`observability.enabled = true`), OpenTelemetry/Tail export, or custom Workers Analytics Engine bindings would introduce 7-day+ application-configured per-invocation metadata retention (`cf-connecting-ip`, headers, URLs and Ray/Trace IDs). Treat any such change as material: obtain explicit owner approval, review whether `/privacy` requires an explicit 7-day invocation-log retention disclosure, and re-verify the resulting Worker configuration and bundle before activation.
 
 ## Incident triage
 
