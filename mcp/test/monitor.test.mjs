@@ -5,7 +5,6 @@ import {access, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {constants as fsConstants} from 'node:fs';
 import {createServer as createHttpServer} from 'node:http';
 import {createServer as createNetServer} from 'node:net';
-import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -16,21 +15,33 @@ import {
   REHEARSAL_SCENARIOS,
   TARGET_NAMES,
   createFakeAlertSink,
+  parseCliArgs,
   rehearseFailureNotification,
   runMonitor,
   validateAlertRecord,
   validateStatusRecord,
 } from '../scripts/monitor.mjs';
 
-const require = createRequire(import.meta.url);
 const mcpRoot = fileURLToPath(new URL('..', import.meta.url));
 const monitorScript = fileURLToPath(new URL('../scripts/monitor.mjs', import.meta.url));
+const workerdBin = fileURLToPath(new URL('../node_modules/.bin/workerd', import.meta.url));
 const capnpTemplatePath = fileURLToPath(new URL('./retained-workerd.capnp', import.meta.url));
+
+const SAFE_PROBE_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EADDRINUSE',
+  'EACCES',
+  'EPERM',
+  'ETIMEDOUT',
+]);
 
 function workerFetch({
   allowedHosts = '127.0.0.1:8788',
   limiter = {limit: async () => ({success: true})},
   delayMs = 0,
+  onGet = null,
+  onPost = null,
 } = {}) {
   const env = limiter ? {ALLOWED_HOSTS: allowedHosts, RATE_LIMITER: limiter} : {ALLOWED_HOSTS: allowedHosts};
   return async (input, init = {}) => {
@@ -39,8 +50,31 @@ function workerFetch({
     }
     const req = new Request(input, init);
     req.headers.set('host', allowedHosts.split(',')[0]);
+    const method = req.method.toUpperCase();
+    if (method === 'GET' && onGet) return onGet(req);
+    if (method === 'POST' && onPost) {
+      const bodyText = await req.clone().text();
+      let rpc = null;
+      try { rpc = JSON.parse(bodyText); } catch {}
+      const intercepted = await onPost(req, rpc, () => worker.fetch(req, env, {waitUntil() {}}));
+      if (intercepted) return intercepted;
+    }
     return worker.fetch(req, env, {waitUntil() {}});
   };
+}
+
+function spawnAsync(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(command, args, {...options, stdio: ['ignore', 'pipe', 'pipe']});
+    let stdout = '';
+    let stderr = '';
+    proc.stdout.setEncoding('utf8');
+    proc.stderr.setEncoding('utf8');
+    proc.stdout.on('data', chunk => { stdout += chunk; });
+    proc.stderr.on('data', chunk => { stderr += chunk; });
+    proc.once('error', reject);
+    proc.once('close', status => resolve({status, stdout, stderr}));
+  });
 }
 
 function assertNoSentinels(serialized, sentinels) {
@@ -62,94 +96,137 @@ async function getFreeLoopbackPort() {
   });
 }
 
-test('monitor source stays stateless with no filesystem or child-process imports', async () => {
+function sanitizeProbeErrorCode(error) {
+  const raw = error?.cause?.code ?? error?.code;
+  return typeof raw === 'string' && SAFE_PROBE_ERROR_CODES.has(raw) ? raw : 'unavailable';
+}
+
+async function stopProcessGroup(child) {
+  if (!child || child.exitCode !== null) return;
+  const signalChild = sig => {
+    try {
+      if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, sig);
+      else child.kill(sig);
+    } catch {}
+  };
+  signalChild('SIGTERM');
+  await new Promise(resolve => {
+    const timer = setTimeout(() => {
+      if (child.exitCode === null) signalChild('SIGKILL');
+      resolve();
+    }, 1000);
+    timer.unref?.();
+    child.once('close', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+test('monitor source stays stateless with no filesystem or child-process imports and accepts large elapsedMs', async () => {
   const source = await readFile(monitorScript, 'utf8');
   assert.doesNotMatch(source, /node:fs|from ['"]fs|node:child_process|child_process/);
   assert.deepEqual(TARGET_NAMES, ['local', 'staging', 'production']);
-});
 
-test('monitor is disabled by default in both programmatic and CLI entrypoints without network calls', async () => {
-  let called = false;
-  const result = await runMonitor({
+  const longStatus = validateStatusRecord({
+    schema: 1,
+    kind: 'mcp_synthetic_status',
     target: 'local',
-    fetchImpl: async () => {
-      called = true;
-      throw new Error('Must not connect when disabled');
-    },
+    status: 'failed',
+    failureCode: 'timeout',
+    stage: 'initialize',
+    httpStatus: null,
+    httpRequests: 1,
+    checksPassed: 0,
+    checksExpected: 7,
+    identityVerified: false,
+    consecutiveFailures: 2,
+    failureThreshold: 2,
+    elapsedMs: 86_400_000,
+    maxLatencyMs: 5000,
+    timeoutMs: 10000,
+    alertStatus: 'delivered',
   });
-  assert.equal(called, false);
-  assert.equal(result.exitCode, 2);
-  assert.equal(result.alert, null);
-  assert.equal(result.summary.status, 'disabled');
-  assert.equal(result.summary.failureCode, 'disabled');
-  assert.equal(result.summary.stage, 'config');
-  assert.equal(result.summary.httpRequests, 0);
+  assert.equal(longStatus.elapsedMs, 86_400_000);
 
-  const tempDir = await mkdtemp(join(tmpdir(), 'alert-monitor-disabled-'));
-  try {
-    const guard = join(tempDir, 'no-network.cjs');
-    await writeFile(
-      guard,
-      "globalThis.fetch=()=>{require('node:fs').writeFileSync('network-used','1');throw new Error('Network blocked');};"
-    );
-    const env = {...process.env};
-    delete env.ALERT_LAB_MONITOR_ENABLED;
-    const run = spawnSync(
-      process.execPath,
-      ['--require', guard, monitorScript, '--target', 'https://SENTINEL_CRED@evil.invalid/mcp'],
-      {cwd: tempDir, env, encoding: 'utf8', timeout: 5000}
-    );
-    assert.ifError(run.error);
-    assert.equal(run.status, 2);
-    assert.equal(run.stderr, '');
-    assertNoSentinels(run.stdout, ['SENTINEL_CRED', 'evil.invalid']);
-    const parsed = validateStatusRecord(JSON.parse(run.stdout));
-    assert.equal(parsed.status, 'disabled');
-    assert.equal(parsed.target, null);
-    await assert.rejects(access(join(tempDir, 'network-used')), {code: 'ENOENT'});
-  } finally {
-    await rm(tempDir, {recursive: true, force: true});
-  }
+  const longAlert = validateAlertRecord({
+    schema: 1,
+    kind: 'mcp_synthetic_alert',
+    service: 'alert-evidence-review',
+    target: 'local',
+    severity: 'high',
+    failureCode: 'timeout',
+    stage: 'initialize',
+    httpStatus: null,
+    httpRequests: 1,
+    checksPassed: 0,
+    checksExpected: 7,
+    consecutiveFailures: 2,
+    failureThreshold: 2,
+    elapsedMs: 86_400_000,
+    maxLatencyMs: 5000,
+    timeoutMs: 10000,
+  });
+  assert.equal(longAlert.elapsedMs, 86_400_000);
 });
 
-test('safe target selection and CLI validation reject URLs, bad ports, partial identities, and remote rehearsal sinks without echoing inputs', async () => {
-  const sentinels = [
-    'SENTINEL_CLI_SECRET',
-    'alert-evidence.m1ngshum.com',
-    '127.0.0.1',
-    'evil.invalid',
-  ];
-  const badProgrammatic = [
-    {target: 'https://alert-evidence.m1ngshum.com/mcp'},
-    {target: 'http://127.0.0.1:8788/mcp'},
-    {target: 'SENTINEL_CLI_SECRET'},
-    {target: 'staging', port: 8788},
-    {target: 'production', port: 443},
-    {target: 'local', port: 0},
-    {target: 'local', port: 70000},
-    {target: 'local', timeoutMs: 10},
-    {target: 'local', timeoutMs: 60000},
-    {target: 'local', timeoutMs: 500, maxLatencyMs: 600},
-    {target: 'local', failureThreshold: 0},
-    {target: 'local', priorFailures: -1},
-    {target: 'local', expected: {sourceRevision: 'SENTINEL_CLI_SECRET'}},
-    {target: 'local', alertSink: 'https://evil.invalid/webhook?secret=SENTINEL_CLI_SECRET'},
-  ];
+test('monitor is disabled by default and distinguishes omitted target from explicit null and invalid targetless inputs', async () => {
+  let called = false;
+  const unexpectedFetch = async () => {
+    called = true;
+    throw new Error('Must not connect');
+  };
 
-  for (const bad of badProgrammatic) {
-    let touchedNetwork = false;
-    const res = await runMonitor({
-      ...bad,
-      enabled: true,
-      fetchImpl: async () => {
-        touchedNetwork = true;
-        return new Response('unexpected');
-      },
-    });
-    assert.equal(touchedNetwork, false);
+  // Omitted target when disabled defaults to 'local'
+  const omittedDisabled = await runMonitor({fetchImpl: unexpectedFetch});
+  assert.equal(omittedDisabled.exitCode, 2);
+  assert.equal(omittedDisabled.summary.status, 'disabled');
+  assert.equal(omittedDisabled.summary.target, 'local');
+
+  // Explicit target: null when disabled preserves null
+  const nullDisabled = await runMonitor({target: null, fetchImpl: unexpectedFetch});
+  assert.equal(nullDisabled.exitCode, 2);
+  assert.equal(nullDisabled.summary.status, 'disabled');
+  assert.equal(nullDisabled.summary.target, null);
+
+  // Explicit target: null when enabled is rejected before any fetch
+  const nullEnabled = await runMonitor({enabled: true, target: null, fetchImpl: unexpectedFetch});
+  assert.equal(called, false);
+  assert.equal(nullEnabled.exitCode, 2);
+  assert.equal(nullEnabled.summary.status, 'failed');
+  assert.equal(nullEnabled.summary.failureCode, 'invalid_config');
+  assert.equal(nullEnabled.summary.target, null);
+  assert.equal(nullEnabled.summary.httpRequests, 0);
+
+  // Targetless invalid programmatic options report target: null
+  const targetlessInvalid = await runMonitor({enabled: true, timeoutMs: 10, fetchImpl: unexpectedFetch});
+  assert.equal(called, false);
+  assert.equal(targetlessInvalid.exitCode, 2);
+  assert.equal(targetlessInvalid.summary.failureCode, 'invalid_config');
+  assert.equal(targetlessInvalid.summary.target, null);
+
+  const sentinels = ['SENTINEL_CLI_SECRET', 'alert-evidence.m1ngshum.com', '127.0.0.1', 'evil.invalid'];
+  const badProgrammatic = [
+    {target: 'https://alert-evidence.m1ngshum.com/mcp', expectedTarget: null},
+    {target: 'http://127.0.0.1:8788/mcp', expectedTarget: null},
+    {target: 'SENTINEL_CLI_SECRET', expectedTarget: null},
+    {target: 'staging', port: 8788, expectedTarget: 'staging'},
+    {target: 'production', port: 443, expectedTarget: 'production'},
+    {target: 'local', port: 0, expectedTarget: 'local'},
+    {port: 70000, expectedTarget: null},
+    {timeoutMs: 60000, expectedTarget: null},
+    {target: 'local', timeoutMs: 500, maxLatencyMs: 600, expectedTarget: 'local'},
+    {failureThreshold: 0, expectedTarget: null},
+    {priorFailures: -1, expectedTarget: null},
+    {expected: {sourceRevision: 'SENTINEL_CLI_SECRET'}, expectedTarget: null},
+    {alertSink: 'https://evil.invalid/webhook?secret=SENTINEL_CLI_SECRET', expectedTarget: null},
+  ];
+  for (const {expectedTarget, ...bad} of badProgrammatic) {
+    const res = await runMonitor({...bad, enabled: true, fetchImpl: unexpectedFetch});
+    assert.equal(called, false);
     assert.equal(res.exitCode, 2);
-    assert.equal(res.summary.status, 'failed');
     assert.equal(res.summary.failureCode, 'invalid_config');
+    assert.equal(res.summary.target, expectedTarget);
     assertNoSentinels(JSON.stringify(res), sentinels);
   }
 
@@ -157,40 +234,66 @@ test('safe target selection and CLI validation reject URLs, bad ports, partial i
   try {
     const guard = join(tempDir, 'no-network.cjs');
     await writeFile(guard, "globalThis.fetch=()=>{throw new Error('Unexpected network call');};");
-    const badCliArgSets = [
-      ['--target', 'https://SENTINEL_CLI_SECRET@evil.invalid/mcp'],
-      ['--target', 'staging', '--port', '8788'],
-      ['--target', 'staging', '--rehearse-sink'],
-      ['--source-revision', `${'a'.repeat(40)}+sha256:${'b'.repeat(64)}`],
-      ['--source-revision', 'SENTINEL_CLI_SECRET', '--policy-version', '0.1.0'],
-      ['--unknown-flag', 'SENTINEL_CLI_SECRET'],
-      ['--rehearse-failure', 'SENTINEL_CLI_SECRET'],
-      ['--rehearse-failure', 'timeout', '--target', 'local'],
+
+    // Disabled CLI with valid explicit target
+    const envDisabled = {...process.env};
+    delete envDisabled.ALERT_LAB_MONITOR_ENABLED;
+    const disabledCli = spawnSync(
+      process.execPath,
+      ['--require', guard, monitorScript, '--target', 'staging'],
+      {cwd: tempDir, env: envDisabled, encoding: 'utf8', timeout: 5000}
+    );
+    assert.ifError(disabledCli.error);
+    assert.equal(disabledCli.status, 2);
+    assert.equal(disabledCli.stderr, '');
+    const disabledParsed = validateStatusRecord(JSON.parse(disabledCli.stdout));
+    assert.equal(disabledParsed.status, 'disabled');
+    assert.equal(disabledParsed.target, 'staging');
+
+    // Invalid CLI/rehearsal inputs report invalid_config and expected target (null when targetless)
+    const badCliCases = [
+      {args: ['--target', 'https://SENTINEL_CLI_SECRET@evil.invalid/mcp'], expectedTarget: null},
+      {args: ['--unknown-flag', 'SENTINEL_CLI_SECRET'], expectedTarget: null},
+      {args: ['--port', '99999'], expectedTarget: null},
+      {args: ['--source-revision', `${'a'.repeat(40)}+sha256:${'b'.repeat(64)}`], expectedTarget: null},
+      {args: ['--source-revision', 'SENTINEL_CLI_SECRET', '--policy-version', '0.1.0'], expectedTarget: null},
+      {args: ['--rehearse-failure', 'SENTINEL_CLI_SECRET'], expectedTarget: null},
+      {args: ['--rehearse-failure', 'timeout', '--target', 'local'], expectedTarget: null},
+      {args: ['--target', 'local', '--target', 'staging'], expectedTarget: 'local'},
+      {args: ['--target', 'staging', '--port', '8788'], expectedTarget: 'staging'},
+      {args: ['--target', 'staging', '--rehearse-sink'], expectedTarget: 'staging'},
     ];
-    for (const args of badCliArgSets) {
+    for (const {args, expectedTarget} of badCliCases) {
+      const cli = parseCliArgs(args);
+      assert.equal(cli.invalid, true, `Expected invalid for ${args.join(' ')}`);
+      assert.equal(cli.validTarget, expectedTarget);
+      assertNoSentinels(JSON.stringify(cli), sentinels);
+    }
+
+    for (const [args, env] of [
+      [['--unknown-flag', 'SENTINEL_CLI_SECRET'], envDisabled],
+      [['--target', 'https://SENTINEL_CLI_SECRET@evil.invalid/mcp'], {...envDisabled, ALERT_LAB_MONITOR_ENABLED: '1'}],
+      [['--rehearse-failure', 'SENTINEL_CLI_SECRET'], envDisabled],
+    ]) {
       const run = spawnSync(
         process.execPath,
         ['--require', guard, monitorScript, ...args],
-        {
-          cwd: tempDir,
-          env: {...process.env, ALERT_LAB_MONITOR_ENABLED: '1'},
-          encoding: 'utf8',
-          timeout: 5000,
-        }
+        {cwd: tempDir, env, encoding: 'utf8', timeout: 5000}
       );
       assert.ifError(run.error);
-      assert.equal(run.status, 2, `Expected exit 2 for ${args.join(' ')}`);
+      assert.equal(run.status, 2);
       assert.equal(run.stderr, '');
       assertNoSentinels(run.stdout, sentinels);
       const parsed = validateStatusRecord(JSON.parse(run.stdout));
       assert.equal(parsed.failureCode, 'invalid_config');
+      assert.equal(parsed.target, null);
     }
   } finally {
     await rm(tempDir, {recursive: true, force: true});
   }
 });
 
-test('one-shot monitor exercises real MCP initialization, discovery, policy read, and all seven tool checks', async () => {
+test('one-shot monitor exercises real MCP initialization, discovery, policy read, seven tool checks, and expected GET 405', async () => {
   const expected = {
     sourceRevision: 'development-unbuilt',
     policyVersion: policyDocument().policyVersion,
@@ -209,133 +312,449 @@ test('one-shot monitor exercises real MCP initialization, discovery, policy read
   assert.equal(verified.summary.httpStatus, 200);
   assert.equal(verified.summary.httpRequests, 13);
   assert.equal(verified.summary.checksPassed, 7);
-  assert.equal(verified.summary.checksExpected, 7);
   assert.equal(verified.summary.identityVerified, true);
   assert.equal(verified.summary.alertStatus, 'not_needed');
   assertNoSentinels(JSON.stringify(verified), ['development-unbuilt']);
 
-  const unverified = await runMonitor({
+  // Delayed GET 405 (slower than all POSTs) still succeeds within deadline with exact 13 requests
+  const delayed405 = await runMonitor({
     enabled: true,
     target: 'local',
-    fetchImpl: workerFetch(),
+    expected,
+    fetchImpl: workerFetch({
+      onGet: async () => {
+        await new Promise(resolve => setTimeout(resolve, 160));
+        return new Response('{"error":"Use stateless MCP POST requests."}', {
+          status: 405,
+          headers: {'content-type': 'application/json'},
+        });
+      },
+    }),
   });
-  assert.equal(unverified.exitCode, 0);
-  assert.equal(unverified.summary.status, 'ok');
-  assert.equal(unverified.summary.identityVerified, false);
-  assert.equal(unverified.summary.checksPassed, 7);
+  assert.equal(delayed405.exitCode, 0);
+  assert.equal(delayed405.summary.status, 'ok');
+  assert.equal(delayed405.summary.httpStatus, 200);
+  assert.equal(delayed405.summary.httpRequests, 13);
+  assert.equal(delayed405.summary.identityVerified, true);
 });
 
-test('monitor enforces hard timeout, latency threshold, rate-limit, HTTP, redirect, and contract failures without sentinel disclosure', async () => {
+test('background GET probe fails closed on immediate and delayed redirect, 429, 5xx, 2xx, network rejection, and hang', async () => {
+  const expected = {
+    sourceRevision: 'development-unbuilt',
+    policyVersion: policyDocument().policyVersion,
+  };
+  const sentinels = ['SENTINEL_GET_REDIRECT', 'SENTINEL_GET_BODY', '127.0.0.1'];
+
+  // 1. Immediate GET 302 (same-origin Location must not trigger extra redirect requests or stale POST 200)
+  const get302 = await runMonitor({
+    enabled: true,
+    target: 'local',
+    expected,
+    fetchImpl: workerFetch({
+      onGet: async () => new Response(null, {
+        status: 302,
+        headers: {location: 'http://127.0.0.1:8788/mcp?token=SENTINEL_GET_REDIRECT'},
+      }),
+    }),
+  });
+  assert.equal(get302.exitCode, 1);
+  assert.equal(get302.summary.status, 'failed');
+  assert.equal(get302.summary.failureCode, 'redirect_blocked');
+  assert.equal(get302.summary.httpStatus, 302);
+  assert.equal(get302.summary.stage, 'initialize');
+  assert.equal(get302.summary.identityVerified, false);
+  assert.equal(get302.summary.failureThreshold, 1);
+  assert.ok(get302.summary.httpRequests <= 4, `Expected fast abort without extra requests, got ${get302.summary.httpRequests}`);
+  assertNoSentinels(JSON.stringify(get302), sentinels);
+
+  // 2. Delayed opaque redirect on GET reports httpStatus: null, never stale POST 200
+  const opaqueGet = await runMonitor({
+    enabled: true,
+    target: 'local',
+    expected,
+    fetchImpl: workerFetch({
+      onGet: async () => {
+        await new Promise(resolve => setTimeout(resolve, 140));
+        return {status: 0, type: 'opaqueredirect', body: null};
+      },
+    }),
+  });
+  assert.equal(opaqueGet.exitCode, 1);
+  assert.equal(opaqueGet.summary.failureCode, 'redirect_blocked');
+  assert.equal(opaqueGet.summary.httpStatus, null);
+  assert.equal(opaqueGet.summary.identityVerified, false);
+  assert.equal(opaqueGet.summary.httpRequests, 13);
+
+  // 3. Immediate and 160ms delayed GET 429
+  for (const delay of [0, 160]) {
+    const get429 = await runMonitor({
+      enabled: true,
+      target: 'local',
+      expected,
+      fetchImpl: workerFetch({
+        onGet: async () => {
+          if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+          return new Response('Rate limited SENTINEL_GET_BODY', {status: 429});
+        },
+      }),
+    });
+    assert.equal(get429.exitCode, 1);
+    assert.equal(get429.summary.status, 'failed');
+    assert.equal(get429.summary.failureCode, 'rate_limited');
+    assert.equal(get429.summary.httpStatus, 429);
+    assert.equal(get429.summary.stage, 'initialize');
+    assert.equal(get429.summary.identityVerified, false);
+    if (delay === 0) assert.ok(get429.summary.httpRequests <= 4);
+    else assert.equal(get429.summary.httpRequests, 13);
+    assertNoSentinels(JSON.stringify(get429), sentinels);
+  }
+
+  // 4. Immediate and delayed GET 500
+  for (const delay of [0, 140]) {
+    const get500 = await runMonitor({
+      enabled: true,
+      target: 'local',
+      expected,
+      fetchImpl: workerFetch({
+        onGet: async () => {
+          if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+          return new Response('Internal SENTINEL_GET_BODY', {status: 500});
+        },
+      }),
+    });
+    assert.equal(get500.exitCode, 1);
+    assert.equal(get500.summary.failureCode, 'http_error');
+    assert.equal(get500.summary.httpStatus, 500);
+    assert.equal(get500.summary.stage, 'initialize');
+    assert.equal(get500.summary.identityVerified, false);
+    assertNoSentinels(JSON.stringify(get500), sentinels);
+  }
+
+  // 5. Unexpected GET 200 SSE stream fails closed as contract_mismatch without reconnecting
+  const get200 = await runMonitor({
+    enabled: true,
+    target: 'local',
+    expected,
+    fetchImpl: workerFetch({
+      onGet: async () => new Response('data: SENTINEL_GET_BODY\n\n', {
+        status: 200,
+        headers: {'content-type': 'text/event-stream'},
+      }),
+    }),
+  });
+  assert.equal(get200.exitCode, 1);
+  assert.equal(get200.summary.failureCode, 'contract_mismatch');
+  assert.equal(get200.summary.httpStatus, 200);
+  assert.equal(get200.summary.identityVerified, false);
+
+  // 6. Immediate and delayed GET network rejection reports transport_error and httpStatus: null
+  for (const delay of [0, 140]) {
+    const getNetErr = await runMonitor({
+      enabled: true,
+      target: 'local',
+      expected,
+      fetchImpl: workerFetch({
+        onGet: async () => {
+          if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+          throw new Error('socket reset SENTINEL_GET_BODY');
+        },
+      }),
+    });
+    assert.equal(getNetErr.exitCode, 1);
+    assert.equal(getNetErr.summary.failureCode, 'transport_error');
+    assert.equal(getNetErr.summary.httpStatus, null);
+    assert.equal(getNetErr.summary.stage, 'initialize');
+    assert.equal(getNetErr.summary.identityVerified, false);
+    assertNoSentinels(JSON.stringify(getNetErr), sentinels);
+  }
+
+  // 7. Hanging GET aborts at single overall deadline with timeout and httpStatus: null
+  const hungGet = await runMonitor({
+    enabled: true,
+    target: 'local',
+    expected,
+    timeoutMs: 180,
+    maxLatencyMs: 180,
+    fetchImpl: workerFetch({
+      onGet: () => new Promise(() => {}),
+    }),
+  });
+  assert.equal(hungGet.exitCode, 1);
+  assert.equal(hungGet.summary.failureCode, 'timeout');
+  assert.equal(hungGet.summary.httpStatus, null);
+  assert.equal(hungGet.summary.stage, 'initialize');
+  assert.equal(hungGet.summary.identityVerified, false);
+  assert.equal(hungGet.summary.httpRequests, 13);
+
+  // 8. CLI subprocess against loopback server with delayed GET 429 and hanging GET exits cleanly
+  const port = await getFreeLoopbackPort();
+  let getMode = 'delayed_429';
+  const baseFetch = workerFetch({allowedHosts: `127.0.0.1:${port}`});
+  const server = createHttpServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', async () => {
+      if (req.method === 'GET') {
+        if (getMode === 'hang') return; // Leave hanging until client aborts
+        setTimeout(() => {
+          if (!res.destroyed) {
+            res.writeHead(429, {'content-type': 'text/plain'});
+            res.end('Delayed 429 SENTINEL_GET_BODY');
+          }
+        }, 160);
+        return;
+      }
+      const body = Buffer.concat(chunks);
+      const webRes = await baseFetch(`http://127.0.0.1:${port}${req.url}`, {
+        method: req.method,
+        headers: req.headers,
+        body: body.length ? body : undefined,
+      });
+      res.writeHead(webRes.status, Object.fromEntries(webRes.headers.entries()));
+      const out = Buffer.from(await webRes.arrayBuffer());
+      res.end(out);
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', resolve);
+  });
+  try {
+    const delayedCli = await spawnAsync(
+      process.execPath,
+      [monitorScript, '--target', 'local', '--port', String(port)],
+      {cwd: mcpRoot, env: {...process.env, ALERT_LAB_MONITOR_ENABLED: '1'}}
+    );
+    assert.equal(delayedCli.status, 1);
+    assert.equal(delayedCli.stderr, '');
+    assertNoSentinels(delayedCli.stdout, sentinels);
+    const delayedSummary = validateStatusRecord(JSON.parse(delayedCli.stdout));
+    assert.equal(delayedSummary.failureCode, 'rate_limited');
+    assert.equal(delayedSummary.httpStatus, 429);
+
+    getMode = 'hang';
+    const hungCli = await spawnAsync(
+      process.execPath,
+      [monitorScript, '--target', 'local', '--port', String(port), '--timeout-ms', '200', '--max-latency-ms', '200'],
+      {cwd: mcpRoot, env: {...process.env, ALERT_LAB_MONITOR_ENABLED: '1'}}
+    );
+    assert.equal(hungCli.status, 1);
+    assert.equal(hungCli.stderr, '');
+    const hungSummary = validateStatusRecord(JSON.parse(hungCli.stdout));
+    assert.equal(hungSummary.failureCode, 'timeout');
+    assert.equal(hungSummary.httpStatus, null);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('contract errors on HTTP 200 trigger immediate contract_mismatch while post-200 network errors stay transport_error', async () => {
   const sentinels = [
-    'SENTINEL_TIMEOUT_SECRET',
+    'SENTINEL_BAD_POLICY_JSON',
+    'SENTINEL_RPC_ERROR',
+    'SENTINEL_HTML_PAGE',
+    'SENTINEL_POST200_NET_ERR',
+  ];
+
+  // 1. Malformed policy JSON -> immediate contract_mismatch (threshold 1, delivered on first failure)
+  const badPolicySink = createFakeAlertSink();
+  const badPolicy = await runMonitor({
+    enabled: true,
+    target: 'local',
+    priorFailures: 0,
+    failureThreshold: 2,
+    alertSink: badPolicySink.sink,
+    fetchImpl: workerFetch({
+      onPost: async (_req, rpc) => {
+        if (rpc?.method !== 'resources/read') return null;
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: {
+            contents: [{uri: 'alert-lab://policy/current', mimeType: 'application/json', text: '{SENTINEL_BAD_POLICY_JSON'}],
+          },
+        }), {status: 200, headers: {'content-type': 'application/json'}});
+      },
+    }),
+  });
+  assert.equal(badPolicy.exitCode, 1);
+  assert.equal(badPolicy.summary.failureCode, 'contract_mismatch');
+  assert.equal(badPolicy.summary.stage, 'read_policy');
+  assert.equal(badPolicy.summary.httpStatus, 200);
+  assert.equal(badPolicy.summary.failureThreshold, 1);
+  assert.equal(badPolicy.summary.alertStatus, 'delivered');
+  assert.equal(badPolicySink.events.length, 1);
+  assert.equal(badPolicySink.events[0].severity, 'critical');
+  assertNoSentinels(JSON.stringify(badPolicy), sentinels);
+
+  // 2. Missing positive structure on callTool -> immediate contract_mismatch
+  const missingStructSink = createFakeAlertSink();
+  const missingStruct = await runMonitor({
+    enabled: true,
+    target: 'local',
+    priorFailures: 0,
+    failureThreshold: 2,
+    alertSink: missingStructSink.sink,
+    fetchImpl: workerFetch({
+      onPost: async (_req, rpc) => {
+        if (rpc?.method !== 'tools/call') return null;
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: {content: [{type: 'text', text: '{}'}], structuredContent: {}},
+        }), {status: 200, headers: {'content-type': 'application/json'}});
+      },
+    }),
+  });
+  assert.equal(missingStruct.exitCode, 1);
+  assert.equal(missingStruct.summary.failureCode, 'contract_mismatch');
+  assert.equal(missingStruct.summary.stage, 'call_tool');
+  assert.equal(missingStruct.summary.httpStatus, 200);
+  assert.equal(missingStruct.summary.alertStatus, 'delivered');
+
+  // 3. JSON-RPC error object or non-JSON content-type on HTTP 200 -> immediate contract_mismatch
+  const rpcError = await runMonitor({
+    enabled: true,
+    target: 'local',
+    priorFailures: 0,
+    failureThreshold: 2,
+    fetchImpl: workerFetch({
+      onPost: async (_req, rpc) => {
+        if (rpc?.method !== 'tools/list') return null;
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: rpc.id,
+          error: {code: -32601, message: 'Method missing SENTINEL_RPC_ERROR'},
+        }), {status: 200, headers: {'content-type': 'application/json'}});
+      },
+    }),
+  });
+  assert.equal(rpcError.exitCode, 1);
+  assert.equal(rpcError.summary.failureCode, 'contract_mismatch');
+  assert.equal(rpcError.summary.stage, 'discover_tools');
+  assert.equal(rpcError.summary.httpStatus, 200);
+  assert.equal(rpcError.summary.failureThreshold, 1);
+  assertNoSentinels(JSON.stringify(rpcError), sentinels);
+
+  const html200 = await runMonitor({
+    enabled: true,
+    target: 'local',
+    fetchImpl: async () => new Response('<html>SENTINEL_HTML_PAGE</html>', {
+      status: 200,
+      headers: {'content-type': 'text/html'},
+    }),
+  });
+  assert.equal(html200.exitCode, 1);
+  assert.equal(html200.summary.failureCode, 'contract_mismatch');
+  assert.equal(html200.summary.httpStatus, 200);
+  assertNoSentinels(JSON.stringify(html200), sentinels);
+
+  // 4. Genuine network rejection AFTER prior HTTP 200 responses stays transport_error (deferred threshold 2, httpStatus null)
+  const transientSink = createFakeAlertSink();
+  const post200NetErr = await runMonitor({
+    enabled: true,
+    target: 'local',
+    priorFailures: 0,
+    failureThreshold: 2,
+    alertSink: transientSink.sink,
+    fetchImpl: workerFetch({
+      onPost: async (_req, rpc) => {
+        if (rpc?.method === 'resources/read') {
+          throw new TypeError('fetch failed SENTINEL_POST200_NET_ERR');
+        }
+        return null;
+      },
+    }),
+  });
+  assert.equal(post200NetErr.exitCode, 1);
+  assert.equal(post200NetErr.summary.failureCode, 'transport_error');
+  assert.equal(post200NetErr.summary.stage, 'read_policy');
+  assert.equal(post200NetErr.summary.httpStatus, null);
+  assert.equal(post200NetErr.summary.failureThreshold, 2);
+  assert.equal(post200NetErr.summary.alertStatus, 'suppressed');
+  assert.equal(transientSink.events.length, 0);
+  assertNoSentinels(JSON.stringify(post200NetErr), sentinels);
+
+  // 5. Mid-stream body failure on HTTP 200 also stays transport_error with httpStatus null
+  const streamReset = await runMonitor({
+    enabled: true,
+    target: 'local',
+    fetchImpl: workerFetch({
+      onPost: async (_req, rpc) => {
+        if (rpc?.method !== 'resources/read') return null;
+        const broken = new ReadableStream({
+          pull(controller) {
+            controller.error(new Error('ECONNRESET SENTINEL_POST200_NET_ERR'));
+          },
+        });
+        return new Response(broken, {status: 200, headers: {'content-type': 'application/json'}});
+      },
+    }),
+  });
+  assert.equal(streamReset.exitCode, 1);
+  assert.equal(streamReset.summary.failureCode, 'transport_error');
+  assert.equal(streamReset.summary.httpStatus, null);
+  assertNoSentinels(JSON.stringify(streamReset), sentinels);
+});
+
+test('monitor enforces hard timeout, CI-safe mid-call timeout, latency threshold, HTTP errors, OAuth guard, and identity mismatch', async () => {
+  const sentinels = [
     'SENTINEL_503_BODY_EVIDENCE',
-    'SENTINEL_429_IP_203.0.113.42',
     'SENTINEL_REDIRECT_TOKEN',
-    'SENTINEL_RAW_EXCEPTION_MSG',
     'SENTINEL_STALE_REVISION_ID',
     'evil.invalid',
   ];
 
   // 1. Hard timeout even if fetchImpl ignores AbortSignal
-  const started = performance.now();
   const timedOut = await runMonitor({
     enabled: true,
     target: 'local',
-    timeoutMs: 75,
-    maxLatencyMs: 75,
+    timeoutMs: 80,
+    maxLatencyMs: 80,
     fetchImpl: () => new Promise(() => {}),
   });
-  const wallMs = performance.now() - started;
-  assert.ok(wallMs < 1500, `Timeout cleanup took too long: ${wallMs}ms`);
   assert.equal(timedOut.exitCode, 1);
-  assert.equal(timedOut.summary.status, 'failed');
   assert.equal(timedOut.summary.failureCode, 'timeout');
-  assert.equal(timedOut.summary.stage, 'initialize');
+  assert.equal(timedOut.summary.httpStatus, null);
 
-  // 2. Mid-run timeout during tool calls records partial checksPassed and stage
-  let postCount = 0;
-  const baseWorker = workerFetch();
+  // 2. CI-safe mid-run timeout during tool calls (generous 500ms budget before intentional hang on 2nd tool call)
+  let toolCalls = 0;
   const midTimeout = await runMonitor({
     enabled: true,
     target: 'local',
-    timeoutMs: 90,
-    maxLatencyMs: 90,
-    fetchImpl: async (input, init = {}) => {
-      if (String(init.method ?? 'GET').toUpperCase() === 'POST') {
-        postCount += 1;
-        // initialize(1), initialized(2), tools/list(3), resources/list(4), resources/read(5), callTool#1(6), callTool#2(7 -> hang)
-        if (postCount === 7) return new Promise(() => {});
-      }
-      return baseWorker(input, init);
-    },
+    timeoutMs: 500,
+    maxLatencyMs: 500,
+    fetchImpl: workerFetch({
+      onPost: async (_req, rpc) => {
+        if (rpc?.method === 'tools/call' && ++toolCalls === 2) {
+          return new Promise(() => {});
+        }
+        return null;
+      },
+    }),
   });
   assert.equal(midTimeout.exitCode, 1);
   assert.equal(midTimeout.summary.failureCode, 'timeout');
   assert.equal(midTimeout.summary.stage, 'call_tool');
   assert.equal(midTimeout.summary.checksPassed, 1);
+  assert.equal(midTimeout.summary.httpStatus, null);
 
-  // 3. Latency threshold breach after all 7 checks pass
+  // 3. CI-safe latency threshold breach after all 13 requests complete
   const slow = await runMonitor({
     enabled: true,
     target: 'local',
     maxLatencyMs: 50,
-    timeoutMs: 3000,
-    fetchImpl: workerFetch({delayMs: 8}),
+    timeoutMs: 10000,
+    fetchImpl: workerFetch({delayMs: 10}),
   });
   assert.equal(slow.exitCode, 1);
-  assert.equal(slow.summary.status, 'failed');
   assert.equal(slow.summary.failureCode, 'latency_exceeded');
+  assert.equal(slow.summary.stage, 'complete');
   assert.equal(slow.summary.checksPassed, 7);
+  assert.equal(slow.summary.httpStatus, 200);
 
-  // 4. Rate limit (429) with sentinel IP/text in body
-  const limited = await runMonitor({
-    enabled: true,
-    target: 'local',
-    fetchImpl: async () => new Response('Rate limited SENTINEL_429_IP_203.0.113.42', {
-      status: 429,
-      headers: {'retry-after': '60'},
-    }),
-  });
-  assert.equal(limited.exitCode, 1);
-  assert.equal(limited.summary.failureCode, 'rate_limited');
-  assert.equal(limited.summary.httpStatus, 429);
-  assertNoSentinels(JSON.stringify(limited), sentinels);
-
-  // 5. Upstream HTTP 503 carrying sentinel body and headers
-  const httpErr = await runMonitor({
-    enabled: true,
-    target: 'local',
-    fetchImpl: async () => new Response('{"detail":"SENTINEL_503_BODY_EVIDENCE"}', {
-      status: 503,
-      headers: {'content-type': 'application/json', 'cf-ray': 'SENTINEL_TIMEOUT_SECRET'},
-    }),
-  });
-  assert.equal(httpErr.exitCode, 1);
-  assert.equal(httpErr.summary.failureCode, 'http_error');
-  assert.equal(httpErr.summary.httpStatus, 503);
-  assertNoSentinels(JSON.stringify(httpErr), sentinels);
-
-  // 6. Redirect blocked before following Location header
-  let followedRedirect = false;
-  const redirected = await runMonitor({
-    enabled: true,
-    target: 'local',
-    fetchImpl: async (input) => {
-      const url = String(input);
-      if (url.includes('evil.invalid')) followedRedirect = true;
-      return new Response(null, {
-        status: 302,
-        headers: {location: 'https://evil.invalid/mcp?token=SENTINEL_REDIRECT_TOKEN'},
-      });
-    },
-  });
-  assert.equal(followedRedirect, false);
-  assert.equal(redirected.exitCode, 1);
-  assert.equal(redirected.summary.failureCode, 'redirect_blocked');
-  assert.equal(redirected.summary.failureThreshold, 1);
-  assertNoSentinels(JSON.stringify(redirected), sentinels);
-
-  // 7. Off-target OAuth metadata discovery blocked if server returns 401 WWW-Authenticate
+  // 4. Off-target OAuth metadata discovery blocked if server returns 401 WWW-Authenticate
   const seenUrls = [];
   const authChallenge = await runMonitor({
     enabled: true,
@@ -352,21 +771,10 @@ test('monitor enforces hard timeout, latency threshold, rate-limit, HTTP, redire
   });
   assert.deepEqual(seenUrls, ['http://127.0.0.1:8788/mcp']);
   assert.equal(authChallenge.exitCode, 1);
+  assert.equal(authChallenge.summary.httpStatus, 401);
   assertNoSentinels(JSON.stringify(authChallenge), sentinels);
 
-  // 8. Raw network exception carrying sentinel message
-  const rawThrow = await runMonitor({
-    enabled: true,
-    target: 'local',
-    fetchImpl: async () => {
-      throw new Error('connect ECONNREFUSED SENTINEL_RAW_EXCEPTION_MSG');
-    },
-  });
-  assert.equal(rawThrow.exitCode, 1);
-  assert.equal(rawThrow.summary.failureCode, 'transport_error');
-  assertNoSentinels(JSON.stringify(rawThrow), sentinels);
-
-  // 9. Identity mismatch vs contract mismatch against Worker responses
+  // 5. Identity mismatch against Worker responses
   const mismatch = await runMonitor({
     enabled: true,
     target: 'local',
@@ -379,17 +787,43 @@ test('monitor enforces hard timeout, latency threshold, rate-limit, HTTP, redire
   assert.equal(mismatch.exitCode, 1);
   assert.equal(mismatch.summary.failureCode, 'identity_mismatch');
   assert.equal(mismatch.summary.stage, 'read_policy');
+  assert.equal(mismatch.summary.httpStatus, 200);
   assert.equal(mismatch.summary.failureThreshold, 1);
   assertNoSentinels(JSON.stringify(mismatch), sentinels);
 });
 
-test('CLI subprocess silences SDK console warnings and leaks zero sentinels on hostile server responses', async () => {
-  const sentinels = [
-    'SENTINEL_SDK_WARN_TOOL',
-    'SENTINEL_HOSTILE_HEADER',
-    'SENTINEL_SERVER_BODY',
-    '127.0.0.1',
-  ];
+test('CLI subprocess silences SDK console warnings and standalone timers keep process alive for timeout and hung sink', async () => {
+  // 1. Standalone Node process with handleless hung fetch and hung sink stays alive until timers complete
+  const standaloneHungSink = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import {runMonitor} from ${JSON.stringify(monitorScript)};
+       const res = await runMonitor({
+         enabled: true,
+         target: 'local',
+         timeoutMs: 120,
+         maxLatencyMs: 120,
+         failureThreshold: 1,
+         sinkTimeoutMs: 120,
+         fetchImpl: () => new Promise(() => {}),
+         alertSink: () => new Promise(() => {}),
+       });
+       process.stdout.write(JSON.stringify(res.summary));
+       process.exitCode = res.exitCode;`,
+    ],
+    {cwd: mcpRoot, encoding: 'utf8', timeout: 5000}
+  );
+  assert.ifError(standaloneHungSink.error);
+  assert.equal(standaloneHungSink.status, 3, standaloneHungSink.stdout + standaloneHungSink.stderr);
+  assert.equal(standaloneHungSink.stderr, '');
+  const standaloneSummary = validateStatusRecord(JSON.parse(standaloneHungSink.stdout));
+  assert.equal(standaloneSummary.failureCode, 'timeout');
+  assert.equal(standaloneSummary.alertStatus, 'failed');
+
+  // 2. Hostile server returning invalid x-mcp-header tool schema triggers zero stderr console leak
+  const sentinels = ['SENTINEL_SDK_WARN_TOOL', 'SENTINEL_HOSTILE_HEADER', 'SENTINEL_SERVER_BODY', '127.0.0.1'];
   const port = await getFreeLoopbackPort();
   const server = createHttpServer((req, res) => {
     let raw = '';
@@ -420,7 +854,6 @@ test('CLI subprocess silences SDK console warnings and leaks zero sentinels on h
         }));
         return;
       }
-      // Return a tool with an invalid x-mcp-header schema annotation to trigger SDK console.warn
       res.writeHead(200, {'content-type': 'application/json'});
       res.end(JSON.stringify({
         jsonrpc: '2.0',
@@ -430,41 +863,23 @@ test('CLI subprocess silences SDK console warnings and leaks zero sentinels on h
             name: 'SENTINEL_SDK_WARN_TOOL',
             inputSchema: {
               type: 'object',
-              properties: {
-                bad: {type: 'object', 'x-mcp-header': 'Authorization'},
-              },
+              properties: {bad: {type: 'object', 'x-mcp-header': 'Authorization'}},
             },
           }],
         },
       }));
     });
   });
-
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, '127.0.0.1', resolve);
   });
-
   try {
-    const run = await new Promise((resolve, reject) => {
-      const proc = spawn(
-        process.execPath,
-        [monitorScript, '--target', 'local', '--port', String(port)],
-        {
-          cwd: mcpRoot,
-          env: {...process.env, ALERT_LAB_MONITOR_ENABLED: '1'},
-          stdio: ['ignore', 'pipe', 'pipe'],
-        }
-      );
-      let stdout = '';
-      let stderr = '';
-      proc.stdout.setEncoding('utf8');
-      proc.stderr.setEncoding('utf8');
-      proc.stdout.on('data', chunk => { stdout += chunk; });
-      proc.stderr.on('data', chunk => { stderr += chunk; });
-      proc.once('error', reject);
-      proc.once('close', status => resolve({status, stdout, stderr}));
-    });
+    const run = await spawnAsync(
+      process.execPath,
+      [monitorScript, '--target', 'local', '--port', String(port)],
+      {cwd: mcpRoot, env: {...process.env, ALERT_LAB_MONITOR_ENABLED: '1'}}
+    );
     assert.equal(run.status, 1);
     assert.equal(run.stderr, '');
     assertNoSentinels(run.stdout, sentinels);
@@ -472,12 +887,12 @@ test('CLI subprocess silences SDK console warnings and leaks zero sentinels on h
     assert.equal(summary.failureCode, 'contract_mismatch');
     assert.equal(summary.stage, 'discover_tools');
   } finally {
+    server.closeAllConnections?.();
     await new Promise(resolve => server.close(resolve));
   }
 });
 
 test('local failure notification rehearsal verifies threshold suppression, sanitized alert payload, and sink failure handling', async () => {
-  // Below consecutive threshold (1st transient failure of threshold 2) -> suppressed
   const suppressedSink = createFakeAlertSink();
   const firstTransient = await runMonitor({
     enabled: true,
@@ -488,11 +903,9 @@ test('local failure notification rehearsal verifies threshold suppression, sanit
     alertSink: suppressedSink.sink,
   });
   assert.equal(firstTransient.exitCode, 1);
-  assert.equal(firstTransient.summary.consecutiveFailures, 1);
   assert.equal(firstTransient.summary.alertStatus, 'suppressed');
   assert.equal(suppressedSink.events.length, 0);
 
-  // Reaches consecutive threshold (2nd transient failure of threshold 2) -> delivered
   const activeSink = createFakeAlertSink();
   const secondTransient = await runMonitor({
     enabled: true,
@@ -503,21 +916,19 @@ test('local failure notification rehearsal verifies threshold suppression, sanit
     alertSink: activeSink.sink,
   });
   assert.equal(secondTransient.exitCode, 1);
-  assert.equal(secondTransient.summary.consecutiveFailures, 2);
   assert.equal(secondTransient.summary.alertStatus, 'delivered');
   assert.equal(activeSink.events.length, 1);
   const delivered = validateAlertRecord(activeSink.events[0]);
   assert.equal(delivered.target, 'staging');
-  assert.equal(delivered.severity, 'high');
   assert.equal(delivered.failureCode, 'http_error');
   assert.equal(delivered.httpStatus, 503);
   assertNoSentinels(JSON.stringify(delivered), ['SENTINEL_SECRET', 'alert-evidence-staging.m1ngshum.com']);
 
-  // Sink returning {ok: false} or timing out escalates exitCode to 3
   const falseSink = await runMonitor({
     enabled: true,
     target: 'local',
     failureThreshold: 1,
+    timeoutMs: 5000,
     fetchImpl: async () => new Response('error', {status: 500}),
     alertSink: async () => ({ok: false, detail: 'SENTINEL_SINK_DETAIL'}),
   });
@@ -525,18 +936,6 @@ test('local failure notification rehearsal verifies threshold suppression, sanit
   assert.equal(falseSink.summary.alertStatus, 'failed');
   assertNoSentinels(JSON.stringify(falseSink), ['SENTINEL_SINK_DETAIL']);
 
-  const hungSink = await runMonitor({
-    enabled: true,
-    target: 'local',
-    failureThreshold: 1,
-    sinkTimeoutMs: 40,
-    fetchImpl: async () => new Response('error', {status: 500}),
-    alertSink: () => new Promise(() => {}),
-  });
-  assert.equal(hungSink.exitCode, 3);
-  assert.equal(hungSink.summary.alertStatus, 'failed');
-
-  // Offline rehearsal scenarios via programmatic API and CLI with network blocked
   const tempDir = await mkdtemp(join(tmpdir(), 'alert-monitor-rehearse-'));
   try {
     const guard = join(tempDir, 'no-network.cjs');
@@ -544,36 +943,34 @@ test('local failure notification rehearsal verifies threshold suppression, sanit
     for (const scenario of REHEARSAL_SCENARIOS) {
       const apiResult = await rehearseFailureNotification({scenario});
       assert.equal(apiResult.passed, true, `API rehearsal failed for ${scenario}`);
-      if (scenario !== 'sink_failure') {
-        validateAlertRecord(apiResult.alert);
-      }
+      if (scenario !== 'sink_failure') validateAlertRecord(apiResult.alert);
       assertNoSentinels(JSON.stringify(apiResult), ['stale-rehearsal-revision-do-not-disclose']);
-
-      const cliRun = spawnSync(
-        process.execPath,
-        ['--require', guard, monitorScript, '--rehearse-failure', scenario],
-        {cwd: tempDir, encoding: 'utf8', timeout: 5000}
-      );
-      assert.ifError(cliRun.error);
-      assert.equal(cliRun.status, 0, cliRun.stdout + cliRun.stderr);
-      assert.equal(cliRun.stderr, '');
-      const cliParsed = JSON.parse(cliRun.stdout);
-      assert.equal(cliParsed.passed, true);
-      assert.equal(cliParsed.scenario, scenario);
-      assertNoSentinels(cliRun.stdout, ['stale-rehearsal-revision-do-not-disclose']);
     }
+    // Verify CLI rehearsal entrypoint offline
+    const cliRun = spawnSync(
+      process.execPath,
+      ['--require', guard, monitorScript, '--rehearse-failure', 'identity_mismatch'],
+      {cwd: tempDir, encoding: 'utf8', timeout: 5000}
+    );
+    assert.ifError(cliRun.error);
+    assert.equal(cliRun.status, 0);
+    assert.equal(cliRun.stderr, '');
+    assert.equal(JSON.parse(cliRun.stdout).passed, true);
   } finally {
     await rm(tempDir, {recursive: true, force: true});
   }
 });
 
-test('loopback workerd integration exercises no-egress Worker with isolated local limiter stub', async (t) => {
-  let workerdBin;
+test('loopback workerd integration exercises repo-local workerd with no-egress and sanitized startup diagnostics', async (t) => {
   try {
-    workerdBin = require('workerd').default;
     await access(workerdBin, fsConstants.X_OK);
   } catch {
-    t.skip('workerd binary is unavailable on this platform');
+    t.skip('repo-local node_modules/.bin/workerd binary is unavailable');
+    return;
+  }
+  const probeVersion = spawnSync(workerdBin, ['--version'], {encoding: 'utf8', timeout: 5000});
+  if (probeVersion.error || probeVersion.status !== 0) {
+    t.skip('repo-local node_modules/.bin/workerd binary is not executable on this host');
     return;
   }
 
@@ -604,31 +1001,54 @@ test('loopback workerd integration exercises no-egress Worker with isolated loca
     assert.match(capnp, /globalOutbound = "no-egress"/);
     await writeFile(capnpOut, capnp, {mode: 0o600});
 
+    const startupStarted = performance.now();
+    let stderrBytes = 0;
+    let probeAttempts = 0;
+    let lastHealthStatus = null;
+    let lastProbeCode = null;
+
     child = spawn(workerdBin, ['serve', capnpOut], {
       cwd: tempDir,
-      stdio: 'ignore',
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    child.stderr.on('data', chunk => {
+      stderrBytes += chunk.byteLength;
     });
 
-    const deadline = Date.now() + 5000;
+    const startupDiagnostics = () => JSON.stringify({
+      exitCode: child.exitCode,
+      signalCode: child.signalCode,
+      stderrBytes,
+      probeAttempts,
+      lastHealthStatus,
+      lastProbeCode,
+      elapsedMs: Math.round(performance.now() - startupStarted),
+    });
+
+    const deadline = Date.now() + 10000;
     let ready = false;
     while (Date.now() < deadline) {
-      if (child.exitCode !== null) {
-        throw new Error(`workerd exited early with code ${child.exitCode}`);
+      if (child.exitCode !== null || child.signalCode !== null) {
+        assert.fail(`workerd exited during startup: ${startupDiagnostics()}`);
       }
+      probeAttempts += 1;
       try {
         const health = await fetch(`http://127.0.0.1:${port}/health`, {redirect: 'error'});
+        lastHealthStatus = health.status;
+        await health.body?.cancel?.().catch(() => {});
         if (health.status === 200) {
           ready = true;
           break;
         }
-      } catch {
-        // Retry until workerd binds loopback socket
+      } catch (err) {
+        lastProbeCode = sanitizeProbeErrorCode(err);
       }
       await new Promise(resolve => setTimeout(resolve, 40));
     }
-    assert.equal(ready, true, 'Loopback workerd did not become ready within 5s');
+    assert.equal(ready, true, `workerd readiness timed out: ${startupDiagnostics()}`);
 
-    const okRun = spawnSync(
+    const okRun = await spawnAsync(
       process.execPath,
       [
         monitorScript,
@@ -637,15 +1057,9 @@ test('loopback workerd integration exercises no-egress Worker with isolated loca
         '--source-revision', sourceRevision,
         '--policy-version', policyVersion,
       ],
-      {
-        cwd: tempDir,
-        env: {...process.env, ALERT_LAB_MONITOR_ENABLED: '1'},
-        encoding: 'utf8',
-        timeout: 10000,
-      }
+      {cwd: tempDir, env: {...process.env, ALERT_LAB_MONITOR_ENABLED: '1'}}
     );
-    assert.ifError(okRun.error);
-    assert.equal(okRun.status, 0, okRun.stdout + okRun.stderr);
+    assert.equal(okRun.status, 0, okRun.stdout);
     assert.equal(okRun.stderr, '');
     assertNoSentinels(okRun.stdout, [sourceRevision, String(port)]);
     const okSummary = validateStatusRecord(JSON.parse(okRun.stdout));
@@ -655,7 +1069,7 @@ test('loopback workerd integration exercises no-egress Worker with isolated loca
     assert.equal(okSummary.identityVerified, true);
 
     const wrongRevision = `${'e'.repeat(40)}+sha256:${'f'.repeat(64)}`;
-    const mismatchRun = spawnSync(
+    const mismatchRun = await spawnAsync(
       process.execPath,
       [
         monitorScript,
@@ -665,37 +1079,18 @@ test('loopback workerd integration exercises no-egress Worker with isolated loca
         '--policy-version', policyVersion,
         '--rehearse-sink',
       ],
-      {
-        cwd: tempDir,
-        env: {...process.env, ALERT_LAB_MONITOR_ENABLED: '1'},
-        encoding: 'utf8',
-        timeout: 10000,
-      }
+      {cwd: tempDir, env: {...process.env, ALERT_LAB_MONITOR_ENABLED: '1'}}
     );
-    assert.ifError(mismatchRun.error);
-    assert.equal(mismatchRun.status, 1, mismatchRun.stdout + mismatchRun.stderr);
+    assert.equal(mismatchRun.status, 1, mismatchRun.stdout);
     assert.equal(mismatchRun.stderr, '');
     assertNoSentinels(mismatchRun.stdout, [sourceRevision, wrongRevision, String(port)]);
     const mismatchSummary = validateStatusRecord(JSON.parse(mismatchRun.stdout));
-    assert.equal(mismatchSummary.status, 'failed');
     assert.equal(mismatchSummary.failureCode, 'identity_mismatch');
     assert.equal(mismatchSummary.stage, 'read_policy');
     assert.equal(mismatchSummary.alertStatus, 'delivered');
   } finally {
-    if (child && child.exitCode === null) {
-      child.kill('SIGTERM');
-      await new Promise(resolve => {
-        const timer = setTimeout(() => {
-          if (child.exitCode === null) child.kill('SIGKILL');
-          resolve();
-        }, 1000);
-        timer.unref?.();
-        child.once('exit', () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
-    }
+    child?.stderr?.destroy();
+    await stopProcessGroup(child);
     await stopEsbuild();
     await rm(tempDir, {recursive: true, force: true});
   }

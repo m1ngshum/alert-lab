@@ -10,7 +10,15 @@ export const DEFAULTS = Object.freeze({
   sinkTimeoutMs: 2000,
   checksExpected: 7,
 });
+export const REHEARSAL_SCENARIOS = Object.freeze([
+  'timeout',
+  'http_error',
+  'rate_limited',
+  'identity_mismatch',
+  'sink_failure',
+]);
 
+const MAX_RESPONSE_BYTES = 1024 * 1024;
 const ENDPOINTS = Object.freeze({
   local: 'http://127.0.0.1:8788/mcp',
   staging: 'https://alert-evidence-staging.m1ngshum.com/mcp',
@@ -40,48 +48,34 @@ const ALLOWED_STAGES = new Set([
   'call_tool',
   'complete',
 ]);
-const ALLOWED_ALERT_STATUSES = new Set([
-  'not_needed',
-  'disabled',
-  'suppressed',
-  'delivered',
-  'failed',
-]);
+const ALLOWED_ALERT_STATUSES = new Set(['not_needed', 'disabled', 'suppressed', 'delivered', 'failed']);
 const ALLOWED_SEVERITIES = new Set(['high', 'critical']);
-const IMMEDIATE_ALERT_CODES = new Set([
-  'identity_mismatch',
-  'contract_mismatch',
-  'redirect_blocked',
-]);
-export const REHEARSAL_SCENARIOS = Object.freeze([
-  'timeout',
-  'http_error',
-  'rate_limited',
-  'identity_mismatch',
-  'sink_failure',
-]);
+const IMMEDIATE_ALERT_CODES = new Set(['identity_mismatch', 'contract_mismatch', 'redirect_blocked']);
 const ALLOWED_REHEARSAL_SCENARIOS = new Set(REHEARSAL_SCENARIOS);
 
+const COMMON_METRIC_KEYS = [
+  'stage',
+  'httpStatus',
+  'httpRequests',
+  'checksPassed',
+  'checksExpected',
+  'consecutiveFailures',
+  'failureThreshold',
+  'elapsedMs',
+  'maxLatencyMs',
+  'timeoutMs',
+];
 const STATUS_KEYS = Object.freeze([
   'schema',
   'kind',
   'target',
   'status',
   'failureCode',
-  'stage',
-  'httpStatus',
-  'httpRequests',
-  'checksPassed',
-  'checksExpected',
+  ...COMMON_METRIC_KEYS.slice(0, 5),
   'identityVerified',
-  'consecutiveFailures',
-  'failureThreshold',
-  'elapsedMs',
-  'maxLatencyMs',
-  'timeoutMs',
+  ...COMMON_METRIC_KEYS.slice(5),
   'alertStatus',
 ]);
-
 const ALERT_KEYS = Object.freeze([
   'schema',
   'kind',
@@ -89,27 +83,16 @@ const ALERT_KEYS = Object.freeze([
   'target',
   'severity',
   'failureCode',
-  'stage',
-  'httpStatus',
-  'httpRequests',
-  'checksPassed',
-  'checksExpected',
-  'consecutiveFailures',
-  'failureThreshold',
-  'elapsedMs',
-  'maxLatencyMs',
-  'timeoutMs',
+  ...COMMON_METRIC_KEYS,
 ]);
 
-function isNonNegativeInt(value, max = Number.MAX_SAFE_INTEGER) {
-  return Number.isInteger(value) && value >= 0 && value <= max;
-}
+const isIntInRange = (value, min, max = Number.MAX_SAFE_INTEGER) =>
+  Number.isInteger(value) && value >= min && value <= max;
 
-function isValidHttpStatus(value) {
-  return value === null || (Number.isInteger(value) && value >= 100 && value <= 599);
-}
+const isValidHttpStatus = value =>
+  value === null || isIntInRange(value, 100, 599);
 
-function assertExactKeys(record, expectedKeys, label) {
+function freezeAllowlistedRecord(record, expectedKeys, label) {
   if (!record || typeof record !== 'object' || Array.isArray(record)) {
     throw new Error(`Invalid ${label} record.`);
   }
@@ -117,72 +100,53 @@ function assertExactKeys(record, expectedKeys, label) {
   if (actualKeys.length !== expectedKeys.length || expectedKeys.some(key => !Object.hasOwn(record, key))) {
     throw new Error(`Unexpected ${label} field set.`);
   }
+  const copy = {};
+  for (const key of expectedKeys) copy[key] = record[key];
+  return Object.freeze(copy);
+}
+
+function hasValidCommonMetrics(record, minFailures = 0) {
+  return ALLOWED_STAGES.has(record.stage)
+    && isValidHttpStatus(record.httpStatus)
+    && isIntInRange(record.httpRequests, 0, 1000)
+    && isIntInRange(record.checksPassed, 0, DEFAULTS.checksExpected)
+    && record.checksExpected === DEFAULTS.checksExpected
+    && isIntInRange(record.consecutiveFailures, minFailures, 1000)
+    && isIntInRange(record.failureThreshold, 1, 10)
+    && isIntInRange(record.elapsedMs, 0)
+    && isIntInRange(record.maxLatencyMs, 50, 30000)
+    && isIntInRange(record.timeoutMs, 50, 30000);
 }
 
 export function validateStatusRecord(record) {
-  assertExactKeys(record, STATUS_KEYS, 'status');
-  if (record.schema !== 1 || record.kind !== 'mcp_synthetic_status') {
-    throw new Error('Invalid status header.');
+  const frozen = freezeAllowlistedRecord(record, STATUS_KEYS, 'status');
+  if (frozen.schema !== 1
+      || frozen.kind !== 'mcp_synthetic_status'
+      || !(frozen.target === null || ALLOWED_TARGETS.has(frozen.target))
+      || !ALLOWED_STATUSES.has(frozen.status)
+      || !(frozen.failureCode === null ? frozen.status === 'ok' : ALLOWED_FAILURE_CODES.has(frozen.failureCode))
+      || typeof frozen.identityVerified !== 'boolean'
+      || !ALLOWED_ALERT_STATUSES.has(frozen.alertStatus)
+      || !hasValidCommonMetrics(frozen, 0)) {
+    throw new Error('Invalid status record.');
   }
-  if (!(record.target === null || ALLOWED_TARGETS.has(record.target))) {
-    throw new Error('Invalid status target.');
-  }
-  if (!ALLOWED_STATUSES.has(record.status)) {
-    throw new Error('Invalid status value.');
-  }
-  if (!(record.failureCode === null ? record.status === 'ok' : ALLOWED_FAILURE_CODES.has(record.failureCode))) {
-    throw new Error('Invalid status failureCode.');
-  }
-  if (!ALLOWED_STAGES.has(record.stage)) {
-    throw new Error('Invalid status stage.');
-  }
-  if (!isValidHttpStatus(record.httpStatus)) {
-    throw new Error('Invalid status httpStatus.');
-  }
-  if (!isNonNegativeInt(record.httpRequests, 1000)
-      || !isNonNegativeInt(record.checksPassed, DEFAULTS.checksExpected)
-      || record.checksExpected !== DEFAULTS.checksExpected
-      || typeof record.identityVerified !== 'boolean'
-      || !isNonNegativeInt(record.consecutiveFailures, 1000)
-      || !isNonNegativeInt(record.failureThreshold, 10)
-      || !isNonNegativeInt(record.elapsedMs, 600000)
-      || !isNonNegativeInt(record.maxLatencyMs, 30000)
-      || !isNonNegativeInt(record.timeoutMs, 30000)
-      || !ALLOWED_ALERT_STATUSES.has(record.alertStatus)) {
-    throw new Error('Invalid status metrics.');
-  }
-  const copy = {};
-  for (const key of STATUS_KEYS) copy[key] = record[key];
-  return Object.freeze(copy);
+  return frozen;
 }
 
 export function validateAlertRecord(record) {
-  assertExactKeys(record, ALERT_KEYS, 'alert');
-  if (record.schema !== 1
-      || record.kind !== 'mcp_synthetic_alert'
-      || record.service !== 'alert-evidence-review'
-      || !ALLOWED_TARGETS.has(record.target)
-      || !ALLOWED_SEVERITIES.has(record.severity)
-      || !ALLOWED_FAILURE_CODES.has(record.failureCode)
-      || record.failureCode === 'disabled'
-      || record.failureCode === 'invalid_config'
-      || !ALLOWED_STAGES.has(record.stage)
-      || !isValidHttpStatus(record.httpStatus)
-      || !isNonNegativeInt(record.httpRequests, 1000)
-      || !isNonNegativeInt(record.checksPassed, DEFAULTS.checksExpected)
-      || record.checksExpected !== DEFAULTS.checksExpected
-      || !isNonNegativeInt(record.consecutiveFailures, 1000)
-      || record.consecutiveFailures < 1
-      || !isNonNegativeInt(record.failureThreshold, 10)
-      || record.failureThreshold < 1
-      || !isNonNegativeInt(record.elapsedMs, 600000)
-      || !isNonNegativeInt(record.maxLatencyMs, 30000)
-      || !isNonNegativeInt(record.timeoutMs, 30000)) {
+  const frozen = freezeAllowlistedRecord(record, ALERT_KEYS, 'alert');
+  if (frozen.schema !== 1
+      || frozen.kind !== 'mcp_synthetic_alert'
+      || frozen.service !== 'alert-evidence-review'
+      || !ALLOWED_TARGETS.has(frozen.target)
+      || !ALLOWED_SEVERITIES.has(frozen.severity)
+      || !ALLOWED_FAILURE_CODES.has(frozen.failureCode)
+      || frozen.failureCode === 'disabled'
+      || frozen.failureCode === 'invalid_config'
+      || !hasValidCommonMetrics(frozen, 1)) {
     throw new Error('Invalid alert record.');
   }
-  const copy = {};
-  for (const key of ALERT_KEYS) copy[key] = record[key];
-  return Object.freeze(copy);
+  return frozen;
 }
 
 export function createFakeAlertSink({fail = false} = {}) {
@@ -219,13 +183,13 @@ function raceAbort(promise, signal) {
 function withBoundedTimeout(promiseFactory, timeoutMs) {
   return new Promise((resolve, reject) => {
     let settled = false;
+    // Keep timer referenced so standalone CLI failure/sink handling cannot exit early.
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
         reject(new Error('Operation timed out.'));
       }
     }, timeoutMs);
-    timer.unref?.();
     Promise.resolve()
       .then(promiseFactory)
       .then(
@@ -247,45 +211,68 @@ function withBoundedTimeout(promiseFactory, timeoutMs) {
   });
 }
 
+async function readBoundedBytes(stream, signal, limit) {
+  if (!stream) return new Uint8Array();
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const {done, value} = await raceAbort(reader.read(), signal);
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel().catch(() => {});
+        const oversized = new Error('Response exceeds limit.');
+        oversized.oversized = true;
+        throw oversized;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const output = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    output.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return output;
+}
+
 function normalizeOptions(options) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
-    return {valid: false, safeTarget: null};
+    return {valid: false, safeTarget: null, explicitTarget: null};
   }
-  const target = options.target ?? 'local';
-  const safeTarget = typeof target === 'string' && ALLOWED_TARGETS.has(target) ? target : null;
-  if (!safeTarget) return {valid: false, safeTarget: null};
+  const explicitTarget = typeof options.target === 'string' && ALLOWED_TARGETS.has(options.target)
+    ? options.target
+    : null;
+  const rawTarget = options.target === undefined ? 'local' : options.target;
+  const safeTarget = typeof rawTarget === 'string' && ALLOWED_TARGETS.has(rawTarget) ? rawTarget : null;
+  if (!safeTarget) return {valid: false, safeTarget: null, explicitTarget: null};
 
-  if (options.port !== undefined) {
-    if (safeTarget !== 'local' || !Number.isInteger(options.port) || options.port < 1 || options.port > 65535) {
-      return {valid: false, safeTarget};
-    }
+  const invalid = () => ({valid: false, safeTarget: explicitTarget, explicitTarget});
+
+  if (options.port !== undefined && (safeTarget !== 'local' || !isIntInRange(options.port, 1, 65535))) {
+    return invalid();
   }
   const port = options.port ?? DEFAULTS.port;
   const timeoutMs = options.timeoutMs ?? DEFAULTS.timeoutMs;
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 50 || timeoutMs > 30000) {
-    return {valid: false, safeTarget};
-  }
+  if (!isIntInRange(timeoutMs, 50, 30000)) return invalid();
   const maxLatencyMs = options.maxLatencyMs ?? Math.min(DEFAULTS.maxLatencyMs, timeoutMs);
-  if (!Number.isInteger(maxLatencyMs) || maxLatencyMs < 50 || maxLatencyMs > timeoutMs) {
-    return {valid: false, safeTarget};
-  }
+  if (!isIntInRange(maxLatencyMs, 50, timeoutMs)) return invalid();
   const failureThreshold = options.failureThreshold ?? DEFAULTS.failureThreshold;
-  if (!Number.isInteger(failureThreshold) || failureThreshold < 1 || failureThreshold > 5) {
-    return {valid: false, safeTarget};
-  }
+  if (!isIntInRange(failureThreshold, 1, 5)) return invalid();
   const priorFailures = options.priorFailures ?? 0;
-  if (!Number.isInteger(priorFailures) || priorFailures < 0 || priorFailures > 100) {
-    return {valid: false, safeTarget};
-  }
+  if (!isIntInRange(priorFailures, 0, 100)) return invalid();
   const sinkTimeoutMs = options.sinkTimeoutMs ?? DEFAULTS.sinkTimeoutMs;
-  if (!Number.isInteger(sinkTimeoutMs) || sinkTimeoutMs < 20 || sinkTimeoutMs > 10000) {
-    return {valid: false, safeTarget};
-  }
+  if (!isIntInRange(sinkTimeoutMs, 20, 10000)) return invalid();
 
   let expected;
-  if (options.expected !== undefined && options.expected !== null) {
-    if (typeof options.expected !== 'object' || Array.isArray(options.expected)) {
-      return {valid: false, safeTarget};
+  if (options.expected !== undefined) {
+    if (!options.expected || typeof options.expected !== 'object' || Array.isArray(options.expected)) {
+      return invalid();
     }
     const {sourceRevision, policyVersion, ...rest} = options.expected;
     if (Object.keys(rest).length > 0
@@ -293,19 +280,15 @@ function normalizeOptions(options) {
         || typeof policyVersion !== 'string'
         || !/^\S{1,200}$/.test(sourceRevision)
         || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(policyVersion)) {
-      return {valid: false, safeTarget};
+      return invalid();
     }
     expected = Object.freeze({sourceRevision, policyVersion});
   }
 
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  if (typeof fetchImpl !== 'function') {
-    return {valid: false, safeTarget};
-  }
-
   const alertSink = options.alertSink ?? null;
-  if (alertSink !== null && typeof alertSink !== 'function') {
-    return {valid: false, safeTarget};
+  if (typeof fetchImpl !== 'function' || (alertSink !== null && typeof alertSink !== 'function')) {
+    return invalid();
   }
 
   const endpointUrl = safeTarget === 'local'
@@ -315,6 +298,7 @@ function normalizeOptions(options) {
   return {
     valid: true,
     safeTarget,
+    explicitTarget,
     endpointUrl,
     timeoutMs,
     maxLatencyMs,
@@ -327,74 +311,50 @@ function normalizeOptions(options) {
   };
 }
 
+function configResult(options, target, status, failureCode) {
+  const timeoutMs = isIntInRange(options?.timeoutMs, 50, 30000) ? options.timeoutMs : DEFAULTS.timeoutMs;
+  const maxLatencyMs = isIntInRange(options?.maxLatencyMs, 50, timeoutMs)
+    ? options.maxLatencyMs
+    : Math.min(DEFAULTS.maxLatencyMs, timeoutMs);
+  const failureThreshold = isIntInRange(options?.failureThreshold, 1, 5)
+    ? options.failureThreshold
+    : DEFAULTS.failureThreshold;
+  const summary = validateStatusRecord({
+    schema: 1,
+    kind: 'mcp_synthetic_status',
+    target,
+    status,
+    failureCode,
+    stage: 'config',
+    httpStatus: null,
+    httpRequests: 0,
+    checksPassed: 0,
+    checksExpected: DEFAULTS.checksExpected,
+    identityVerified: false,
+    consecutiveFailures: 0,
+    failureThreshold,
+    elapsedMs: 0,
+    maxLatencyMs,
+    timeoutMs,
+    alertStatus: 'disabled',
+  });
+  return Object.freeze({summary, alert: null, exitCode: 2});
+}
+
 function isIdentityAssertionError(error) {
-  if (error?.name !== 'AssertionError' || typeof error.message !== 'string') return false;
-  return error.message.includes(': sourceRevision mismatch')
-    || error.message.includes(': policyVersion mismatch');
+  return error?.name === 'AssertionError'
+    && typeof error.message === 'string'
+    && (error.message.includes(': sourceRevision mismatch')
+      || error.message.includes(': policyVersion mismatch'));
 }
 
 export async function runMonitor(options = {}) {
   const parsed = normalizeOptions(options);
-  const fallbackThreshold = Number.isInteger(options?.failureThreshold)
-    && options.failureThreshold >= 1
-    && options.failureThreshold <= 5
-    ? options.failureThreshold
-    : DEFAULTS.failureThreshold;
-  const fallbackTimeout = Number.isInteger(options?.timeoutMs)
-    && options.timeoutMs >= 50
-    && options.timeoutMs <= 30000
-    ? options.timeoutMs
-    : DEFAULTS.timeoutMs;
-  const fallbackLatency = Number.isInteger(options?.maxLatencyMs)
-    && options.maxLatencyMs >= 50
-    && options.maxLatencyMs <= fallbackTimeout
-    ? options.maxLatencyMs
-    : Math.min(DEFAULTS.maxLatencyMs, fallbackTimeout);
-
   if (options?.enabled !== true) {
-    const summary = validateStatusRecord({
-      schema: 1,
-      kind: 'mcp_synthetic_status',
-      target: parsed.safeTarget,
-      status: 'disabled',
-      failureCode: 'disabled',
-      stage: 'config',
-      httpStatus: null,
-      httpRequests: 0,
-      checksPassed: 0,
-      checksExpected: DEFAULTS.checksExpected,
-      identityVerified: false,
-      consecutiveFailures: 0,
-      failureThreshold: fallbackThreshold,
-      elapsedMs: 0,
-      maxLatencyMs: fallbackLatency,
-      timeoutMs: fallbackTimeout,
-      alertStatus: 'disabled',
-    });
-    return Object.freeze({summary, alert: null, exitCode: 2});
+    return configResult(options, parsed.safeTarget, 'disabled', 'disabled');
   }
-
   if (!parsed.valid) {
-    const summary = validateStatusRecord({
-      schema: 1,
-      kind: 'mcp_synthetic_status',
-      target: parsed.safeTarget,
-      status: 'failed',
-      failureCode: 'invalid_config',
-      stage: 'config',
-      httpStatus: null,
-      httpRequests: 0,
-      checksPassed: 0,
-      checksExpected: DEFAULTS.checksExpected,
-      identityVerified: false,
-      consecutiveFailures: 0,
-      failureThreshold: fallbackThreshold,
-      elapsedMs: 0,
-      maxLatencyMs: fallbackLatency,
-      timeoutMs: fallbackTimeout,
-      alertStatus: 'disabled',
-    });
-    return Object.freeze({summary, alert: null, exitCode: 2});
+    return configResult(options, parsed.safeTarget, 'failed', 'invalid_config');
   }
 
   const {
@@ -411,62 +371,142 @@ export async function runMonitor(options = {}) {
   } = parsed;
 
   const started = performance.now();
-  const controller = new AbortController();
+  const deadlineAbort = new AbortController();
+  const failFastAbort = new AbortController();
+  const probeSignal = AbortSignal.any([deadlineAbort.signal, failFastAbort.signal]);
   let timedOut = false;
+  // Keep deadline timer referenced so standalone timeouts and sink handling complete reliably.
   const timer = setTimeout(() => {
     timedOut = true;
-    controller.abort(new DOMException('Monitor timeout', 'AbortError'));
+    deadlineAbort.abort(new DOMException('Monitor timeout', 'AbortError'));
   }, timeoutMs);
-  timer.unref?.();
 
   let stage = 'initialize';
   let httpRequests = 0;
   let lastPostStatus = null;
-  let errorHttpStatus = null;
-  let redirectBlocked = false;
+  let initializedAccepted = false;
+  const getTasks = [];
+  let fatalFailure = null;
+  let smokeCompleted = false;
   let checksPassed = 0;
-  let identityVerified = false;
-  let failureCode = null;
 
-  const safeFetch = async (input, init = {}) => {
-    if (controller.signal.aborted) {
-      throw new DOMException('Aborted', 'AbortError');
+  const failTransport = (failureCode, httpStatus, stageOverride) => {
+    if (!fatalFailure) {
+      fatalFailure = {failureCode, httpStatus, stage: stageOverride};
+    }
+    failFastAbort.abort();
+  };
+
+  const safeFetch = (input, init = {}) => {
+    if (probeSignal.aborted) {
+      return Promise.reject(new DOMException('Aborted', 'AbortError'));
     }
     let requestUrl;
     try {
       requestUrl = new URL(input instanceof Request ? input.url : String(input));
     } catch {
-      redirectBlocked = true;
-      throw new Error('Blocked invalid request target.');
+      failTransport('redirect_blocked', null);
+      return Promise.reject(new Error('Blocked invalid request target.'));
     }
     if (requestUrl.href !== endpointUrl.href || requestUrl.username || requestUrl.password) {
-      redirectBlocked = true;
-      throw new Error('Blocked off-target request.');
+      failTransport('redirect_blocked', null);
+      return Promise.reject(new Error('Blocked off-target request.'));
     }
+
     const method = String(init.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
-    const signal = init.signal
-      ? AbortSignal.any([controller.signal, init.signal])
-      : controller.signal;
+    const stageOverride = method === 'GET' ? 'initialize' : undefined;
+    const signal = init.signal ? AbortSignal.any([probeSignal, init.signal]) : probeSignal;
     httpRequests += 1;
-    const response = await raceAbort(
-      Promise.resolve().then(() => fetchImpl(input, {...init, redirect: 'manual', signal})),
-      controller.signal
-    );
-    if (!response || typeof response.status !== 'number') {
-      throw new Error('Invalid transport response.');
+
+    const task = (async () => {
+      let response;
+      try {
+        response = await raceAbort(
+          Promise.resolve().then(() => fetchImpl(input, {...init, redirect: 'manual', signal})),
+          probeSignal
+        );
+      } catch (error) {
+        if (!probeSignal.aborted) failTransport('transport_error', null, stageOverride);
+        throw error;
+      }
+
+      if (!response || typeof response.status !== 'number') {
+        failTransport('transport_error', null, stageOverride);
+        throw new Error('Invalid transport response.');
+      }
+
+      const status = response.status;
+      if (response.type === 'opaqueredirect' || (status >= 300 && status < 400)) {
+        const redirectStatus = status >= 300 && status < 400 ? status : null;
+        failTransport('redirect_blocked', redirectStatus, stageOverride);
+        await response.body?.cancel?.().catch(() => {});
+        throw new Error('Redirect refused.');
+      }
+
+      if (method === 'GET') {
+        if (status === 405) {
+          let bytes;
+          try {
+            bytes = await readBoundedBytes(response.body, probeSignal, MAX_RESPONSE_BYTES);
+          } catch (error) {
+            if (!probeSignal.aborted) {
+              failTransport(error?.oversized ? 'contract_mismatch' : 'transport_error', error?.oversized ? 405 : null, 'initialize');
+            }
+            throw error;
+          }
+          return new Response(bytes.byteLength ? bytes : null, {
+            status: 405,
+            statusText: response.statusText,
+            headers: response.headers,
+          });
+        }
+        const getFailure = status === 429 ? 'rate_limited' : status >= 400 ? 'http_error' : 'contract_mismatch';
+        failTransport(getFailure, status, 'initialize');
+        await response.body?.cancel?.().catch(() => {});
+        throw new Error('Unexpected GET status.');
+      }
+
+      if (status === 429) {
+        failTransport('rate_limited', 429);
+        await response.body?.cancel?.().catch(() => {});
+        throw new Error('Rate limited.');
+      }
+      if (status >= 400) {
+        failTransport('http_error', status);
+        await response.body?.cancel?.().catch(() => {});
+        throw new Error('HTTP error.');
+      }
+      if (status === 202) {
+        initializedAccepted = true;
+        lastPostStatus = 202;
+        await response.body?.cancel?.().catch(() => {});
+        return new Response(null, {status: 202, statusText: response.statusText, headers: response.headers});
+      }
+      const contentType = String(response.headers?.get?.('content-type') ?? '').toLowerCase();
+      if (status !== 200 || !(contentType.includes('application/json') || contentType.includes('text/event-stream'))) {
+        failTransport('contract_mismatch', status);
+        await response.body?.cancel?.().catch(() => {});
+        throw new Error('Unexpected POST response.');
+      }
+
+      let bytes;
+      try {
+        bytes = await readBoundedBytes(response.body, probeSignal, MAX_RESPONSE_BYTES);
+      } catch (error) {
+        if (!probeSignal.aborted) {
+          failTransport(error?.oversized ? 'contract_mismatch' : 'transport_error', error?.oversized ? 200 : null);
+        }
+        throw error;
+      }
+      lastPostStatus = 200;
+      return new Response(bytes, {status: 200, statusText: response.statusText, headers: response.headers});
+    })();
+
+    if (method === 'GET') {
+      getTasks.push(task);
+      task.catch(() => {});
     }
-    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
-      redirectBlocked = true;
-      await response.body?.cancel?.().catch(() => {});
-      throw new Error('Redirect refused.');
-    }
-    if (method === 'POST' && response.status >= 100 && response.status <= 599) {
-      lastPostStatus = response.status;
-    }
-    if (response.status >= 400 && !(method === 'GET' && response.status === 405)) {
-      errorHttpStatus = response.status;
-    }
-    return response;
+    return task;
   };
 
   const client = new Client({name: 'alert-evidence-review-monitor', version: '0.1.0'});
@@ -482,68 +522,78 @@ export async function runMonitor(options = {}) {
   });
 
   const stagedClient = {
-    listTools: (...args) => {
-      stage = 'discover_tools';
-      return client.listTools(...args);
-    },
-    listResources: (...args) => {
-      stage = 'discover_resources';
-      return client.listResources(...args);
-    },
-    readResource: (...args) => {
-      stage = 'read_policy';
-      return client.readResource(...args);
-    },
-    callTool: (...args) => {
-      stage = 'call_tool';
-      return client.callTool(...args);
-    },
+    listTools: (...args) => { stage = 'discover_tools'; return client.listTools(...args); },
+    listResources: (...args) => { stage = 'discover_resources'; return client.listResources(...args); },
+    readResource: (...args) => { stage = 'read_policy'; return client.readResource(...args); },
+    callTool: (...args) => { stage = 'call_tool'; return client.callTool(...args); },
   };
 
   const scratchReceipt = {checks: []};
+  let failureCode = null;
+  let httpStatus = null;
+
   try {
     await raceAbort(
       (async () => {
         await client.connect(transport);
         await runSmoke(stagedClient, scratchReceipt, expected);
+        smokeCompleted = true;
+        if (initializedAccepted && getTasks.length === 0) {
+          await new Promise(resolve => setImmediate(resolve));
+        }
+        if (getTasks.length > 0) {
+          await Promise.all(getTasks);
+        }
       })(),
-      controller.signal
+      deadlineAbort.signal
     );
     checksPassed = Math.min(DEFAULTS.checksExpected, scratchReceipt.checks.length);
-    stage = 'complete';
-    identityVerified = Boolean(expected);
+    httpStatus = lastPostStatus;
   } catch (error) {
     checksPassed = Math.min(DEFAULTS.checksExpected, scratchReceipt.checks.length);
-    if (timedOut) failureCode = 'timeout';
-    else if (redirectBlocked) failureCode = 'redirect_blocked';
-    else if (errorHttpStatus === 429) failureCode = 'rate_limited';
-    else if (errorHttpStatus !== null) failureCode = 'http_error';
-    else if (expected && isIdentityAssertionError(error)) failureCode = 'identity_mismatch';
-    else if (error?.name === 'AssertionError') failureCode = 'contract_mismatch';
-    else failureCode = 'transport_error';
+    if (timedOut) {
+      failureCode = 'timeout';
+      httpStatus = null;
+      if (smokeCompleted && getTasks.length > 0) stage = 'initialize';
+    } else if (fatalFailure) {
+      failureCode = fatalFailure.failureCode;
+      httpStatus = fatalFailure.httpStatus;
+      if (fatalFailure.stage) stage = fatalFailure.stage;
+    } else if (expected && isIdentityAssertionError(error)) {
+      failureCode = 'identity_mismatch';
+      httpStatus = lastPostStatus;
+    } else {
+      failureCode = 'contract_mismatch';
+      httpStatus = lastPostStatus;
+    }
   } finally {
     clearTimeout(timer);
-    controller.abort();
+    deadlineAbort.abort();
+    failFastAbort.abort();
     scratchReceipt.checks.length = 0;
     delete scratchReceipt.policy;
     await withBoundedTimeout(
-      () => Promise.allSettled([client.close(), transport.close()]),
+      () => Promise.allSettled([
+        client.close(),
+        transport.close(),
+        ...getTasks,
+      ]),
       250
     ).catch(() => {});
   }
 
-  const elapsedMs = Math.max(0, Math.round(performance.now() - started));
+  const elapsedMs = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.round(performance.now() - started)));
   if (failureCode === null) {
     if (checksPassed !== DEFAULTS.checksExpected) {
       failureCode = 'contract_mismatch';
-      identityVerified = false;
-    } else if (elapsedMs > maxLatencyMs) {
-      failureCode = 'latency_exceeded';
+    } else {
+      stage = 'complete';
+      if (elapsedMs > maxLatencyMs) failureCode = 'latency_exceeded';
     }
   }
 
   const status = failureCode === null ? 'ok' : 'failed';
-  const httpStatus = errorHttpStatus ?? lastPostStatus;
+  const identityVerified = status === 'ok' && Boolean(expected);
   const effectiveThreshold = failureCode !== null && IMMEDIATE_ALERT_CODES.has(failureCode)
     ? 1
     : failureThreshold;
@@ -579,9 +629,7 @@ export async function runMonitor(options = {}) {
       });
       try {
         const delivery = await withBoundedTimeout(() => alertSink(alertRecord), sinkTimeoutMs);
-        alertStatus = delivery && typeof delivery === 'object' && delivery.ok === false
-          ? 'failed'
-          : 'delivered';
+        alertStatus = delivery && typeof delivery === 'object' && delivery.ok === false ? 'failed' : 'delivered';
       } catch {
         alertStatus = 'failed';
       }
@@ -613,43 +661,39 @@ export async function runMonitor(options = {}) {
 }
 
 function createIdentityMismatchStubFetch() {
+  const responses = {
+    initialize: params => ({
+      protocolVersion: params?.protocolVersion ?? '2025-03-26',
+      capabilities: {tools: {}, resources: {}},
+      serverInfo: {name: 'alert-evidence-review', version: '0.1.0'},
+    }),
+    'tools/list': () => ({
+      tools: [
+        {name: 'compare_replays', inputSchema: {type: 'object'}},
+        {name: 'replay_evidence', inputSchema: {type: 'object'}},
+      ],
+    }),
+    'resources/list': () => ({
+      resources: [{name: 'current_policy', uri: 'alert-lab://policy/current', mimeType: 'application/json'}],
+    }),
+    'resources/read': () => ({
+      contents: [{
+        uri: 'alert-lab://policy/current',
+        mimeType: 'application/json',
+        text: JSON.stringify({sourceRevision: 'stale-rehearsal-revision-do-not-disclose', policyVersion: '0.1.0'}),
+      }],
+    }),
+  };
   return async (_input, init = {}) => {
-    const method = String(init.method ?? 'GET').toUpperCase();
-    if (method !== 'POST') {
+    if (String(init.method ?? 'GET').toUpperCase() !== 'POST') {
       return new Response('{"error":"Use stateless MCP POST requests."}', {
         status: 405,
         headers: {'content-type': 'application/json'},
       });
     }
     const body = JSON.parse(typeof init.body === 'string' ? init.body : new TextDecoder().decode(init.body));
-    if (body.method === 'notifications/initialized') {
-      return new Response(null, {status: 202});
-    }
-    let result;
-    if (body.method === 'initialize') {
-      result = {
-        protocolVersion: body.params?.protocolVersion ?? '2025-03-26',
-        capabilities: {tools: {}, resources: {}},
-        serverInfo: {name: 'alert-evidence-review', version: '0.1.0'},
-      };
-    } else if (body.method === 'tools/list') {
-      result = {tools: [{name: 'compare_replays', inputSchema: {type: 'object'}}, {name: 'replay_evidence', inputSchema: {type: 'object'}}]};
-    } else if (body.method === 'resources/list') {
-      result = {resources: [{name: 'current_policy', uri: 'alert-lab://policy/current', mimeType: 'application/json'}]};
-    } else if (body.method === 'resources/read') {
-      result = {
-        contents: [{
-          uri: 'alert-lab://policy/current',
-          mimeType: 'application/json',
-          text: JSON.stringify({
-            sourceRevision: 'stale-rehearsal-revision-do-not-disclose',
-            policyVersion: '0.1.0',
-          }),
-        }],
-      };
-    } else {
-      result = {};
-    }
+    if (body.method === 'notifications/initialized') return new Response(null, {status: 202});
+    const result = responses[body.method]?.(body.params) ?? {};
     return new Response(JSON.stringify({jsonrpc: '2.0', id: body.id, result}), {
       status: 200,
       headers: {'content-type': 'application/json'},
@@ -664,17 +708,15 @@ export async function rehearseFailureNotification({scenario = 'timeout', sinkFai
   const effectiveSinkFail = sinkFail || scenario === 'sink_failure';
   const fake = createFakeAlertSink({fail: effectiveSinkFail});
   const approvedSource = `${'a'.repeat(40)}+sha256:${'b'.repeat(64)}`;
+  const isTimeout = scenario === 'timeout';
 
   let fetchImpl;
   let expected;
   let priorFailures = 1;
-  if (scenario === 'timeout') {
+  if (isTimeout) {
     fetchImpl = () => new Promise(() => {});
   } else if (scenario === 'rate_limited') {
-    fetchImpl = async () => new Response('Request limit exceeded.', {
-      status: 429,
-      headers: {'retry-after': '60'},
-    });
+    fetchImpl = async () => new Response('Request limit exceeded.', {status: 429, headers: {'retry-after': '60'}});
   } else if (scenario === 'identity_mismatch') {
     fetchImpl = createIdentityMismatchStubFetch();
     expected = {sourceRevision: approvedSource, policyVersion: '0.1.0'};
@@ -686,11 +728,12 @@ export async function rehearseFailureNotification({scenario = 'timeout', sinkFai
     });
   }
 
+  const budgetMs = isTimeout ? 80 : DEFAULTS.maxLatencyMs;
   const result = await runMonitor({
     enabled: true,
     target: 'local',
-    timeoutMs: 80,
-    maxLatencyMs: 80,
+    timeoutMs: budgetMs,
+    maxLatencyMs: budgetMs,
     failureThreshold: 2,
     priorFailures,
     expected,
@@ -719,30 +762,37 @@ export async function rehearseFailureNotification({scenario = 'timeout', sinkFai
   });
 }
 
-function parseStrictInt(raw) {
-  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return Number.NaN;
-  return Number(raw);
-}
+const parseStrictInt = raw => (typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : Number.NaN);
+
+const INT_FLAG_KEYS = Object.freeze({
+  '--port': 'port',
+  '--max-latency-ms': 'maxLatencyMs',
+  '--timeout-ms': 'timeoutMs',
+  '--failure-threshold': 'failureThreshold',
+  '--prior-failures': 'priorFailures',
+});
 
 export function parseCliArgs(argv) {
   const options = {};
+  const seen = new Set();
   let rehearseScenario = null;
   let rehearseSink = false;
   let sourceRevision;
   let policyVersion;
-  const seen = new Set();
+  let validTarget = null;
+
+  const invalid = () => ({invalid: true, validTarget});
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (seen.has(arg)) return invalid();
+    seen.add(arg);
+
     if (arg === '--rehearse-sink') {
-      if (seen.has(arg)) return {invalid: true};
-      seen.add(arg);
       rehearseSink = true;
       continue;
     }
     if (arg === '--rehearse-failure') {
-      if (seen.has(arg)) return {invalid: true};
-      seen.add(arg);
       const next = argv[i + 1];
       if (next !== undefined && !next.startsWith('--')) {
         rehearseScenario = next;
@@ -752,62 +802,45 @@ export function parseCliArgs(argv) {
       }
       continue;
     }
-    const takesValue = new Set([
-      '--target',
-      '--port',
-      '--source-revision',
-      '--policy-version',
-      '--max-latency-ms',
-      '--timeout-ms',
-      '--failure-threshold',
-      '--prior-failures',
-    ]);
-    if (!takesValue.has(arg) || seen.has(arg) || i + 1 >= argv.length) {
-      return {invalid: true, target: options.target};
-    }
-    seen.add(arg);
+
     const value = argv[i + 1];
+    if (typeof value !== 'string' || value.startsWith('--')) return invalid();
     i += 1;
-    if (typeof value !== 'string' || value.startsWith('--')) {
-      return {invalid: true, target: options.target};
+
+    if (arg === '--target') {
+      options.target = value;
+      validTarget = ALLOWED_TARGETS.has(value) ? value : null;
+    } else if (arg === '--source-revision') {
+      sourceRevision = value;
+    } else if (arg === '--policy-version') {
+      policyVersion = value;
+    } else if (Object.hasOwn(INT_FLAG_KEYS, arg)) {
+      options[INT_FLAG_KEYS[arg]] = parseStrictInt(value);
+    } else {
+      return invalid();
     }
-    if (arg === '--target') options.target = value;
-    else if (arg === '--port') options.port = parseStrictInt(value);
-    else if (arg === '--source-revision') sourceRevision = value;
-    else if (arg === '--policy-version') policyVersion = value;
-    else if (arg === '--max-latency-ms') options.maxLatencyMs = parseStrictInt(value);
-    else if (arg === '--timeout-ms') options.timeoutMs = parseStrictInt(value);
-    else if (arg === '--failure-threshold') options.failureThreshold = parseStrictInt(value);
-    else if (arg === '--prior-failures') options.priorFailures = parseStrictInt(value);
   }
 
   if (rehearseScenario !== null) {
-    if (seen.size > 1 || !ALLOWED_REHEARSAL_SCENARIOS.has(rehearseScenario)) {
-      return {invalid: true, invalidRehearsal: true, target: null};
-    }
-    return {rehearseScenario};
+    return seen.size === 1 && ALLOWED_REHEARSAL_SCENARIOS.has(rehearseScenario)
+      ? {rehearseScenario}
+      : {invalid: true, validTarget: null};
   }
-
-  if ((sourceRevision !== undefined) !== (policyVersion !== undefined)) {
-    return {invalid: true, target: options.target};
-  }
+  if ((sourceRevision !== undefined) !== (policyVersion !== undefined)) return invalid();
   if (sourceRevision !== undefined) {
     if (!/^[a-f0-9]{40}\+sha256:[a-f0-9]{64}$/.test(sourceRevision)
         || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(policyVersion)) {
-      return {invalid: true, target: options.target};
+      return invalid();
     }
     options.expected = {sourceRevision, policyVersion};
   }
-
-  const effectiveTarget = options.target ?? 'local';
   if (rehearseSink) {
-    if (effectiveTarget !== 'local') {
-      return {invalid: true, target: options.target};
-    }
+    if ((options.target ?? 'local') !== 'local') return invalid();
     options.alertSink = createFakeAlertSink().sink;
   }
+  if (!normalizeOptions(options).valid) return invalid();
 
-  return {options};
+  return {options, validTarget: validTarget ?? 'local'};
 }
 
 async function main() {
@@ -825,41 +858,15 @@ async function main() {
     process.exitCode = rehearsal.passed ? 0 : 1;
     return;
   }
-
-  if (cli.invalidRehearsal) {
-    const invalid = await runMonitor({
-      enabled: true,
-      target: null,
-      timeoutMs: -1,
-    });
-    process.stdout.write(`${JSON.stringify(invalid.summary)}\n`);
-    process.exitCode = invalid.exitCode;
+  if (cli.invalid) {
+    const failed = configResult(null, cli.validTarget, 'failed', 'invalid_config');
+    process.stdout.write(`${JSON.stringify(failed.summary)}\n`);
+    process.exitCode = failed.exitCode;
     return;
   }
 
   const enabled = process.env.ALERT_LAB_MONITOR_ENABLED === '1';
-  if (!enabled) {
-    const disabled = await runMonitor({
-      enabled: false,
-      target: cli.options?.target ?? cli.target ?? 'local',
-    });
-    process.stdout.write(`${JSON.stringify(disabled.summary)}\n`);
-    process.exitCode = disabled.exitCode;
-    return;
-  }
-
-  if (cli.invalid) {
-    const invalid = await runMonitor({
-      enabled: true,
-      target: cli.target ?? null,
-      timeoutMs: -1,
-    });
-    process.stdout.write(`${JSON.stringify(invalid.summary)}\n`);
-    process.exitCode = invalid.exitCode;
-    return;
-  }
-
-  const result = await runMonitor({...cli.options, enabled: true});
+  const result = await runMonitor({...cli.options, enabled});
   process.stdout.write(`${JSON.stringify(result.summary)}\n`);
   process.exitCode = result.exitCode;
 }
