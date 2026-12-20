@@ -20,6 +20,21 @@ export const REHEARSAL_SCENARIOS = Object.freeze([
 
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 export const MAX_CONSECUTIVE_FAILURES = 100;
+const EXPECTED_POST_METHODS = Object.freeze([
+  'initialize',
+  'notifications/initialized',
+  'tools/list',
+  'resources/list',
+  'resources/read',
+  'tools/call',
+  'tools/call',
+  'tools/call',
+  'tools/call',
+  'tools/call',
+  'tools/call',
+  'tools/call',
+]);
+const EXPECTED_TOTAL_REQUESTS = EXPECTED_POST_METHODS.length + 1;
 const ENDPOINTS = Object.freeze({
   local: 'http://127.0.0.1:8788/mcp',
   staging: 'https://alert-evidence-staging.m1ngshum.com/mcp',
@@ -349,6 +364,23 @@ function isIdentityAssertionError(error) {
       || error.message.includes(': policyVersion mismatch'));
 }
 
+function parseOutgoingRpc(body) {
+  try {
+    const text = typeof body === 'string'
+      ? body
+      : body instanceof Uint8Array || body instanceof ArrayBuffer
+        ? new TextDecoder('utf-8', {fatal: true}).decode(body)
+        : null;
+    if (typeof text !== 'string') return null;
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.jsonrpc === '2.0'
+      ? parsed
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function runMonitor(options = {}) {
   const parsed = normalizeOptions(options);
   if (options?.enabled !== true) {
@@ -384,8 +416,11 @@ export async function runMonitor(options = {}) {
 
   let stage = 'initialize';
   let httpRequests = 0;
+  let postAttemptCount = 0;
+  let getAttemptCount = 0;
+  let initialized202Count = 0;
+  let completedGet405Count = 0;
   let lastPostStatus = null;
-  let initializedAccepted = false;
   const getTasks = [];
   let fatalFailure = null;
   let smokeCompleted = false;
@@ -415,6 +450,33 @@ export async function runMonitor(options = {}) {
     }
 
     const method = String(init.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+    let rpcMethod = null;
+    if (method === 'GET') {
+      if (initialized202Count !== 1 || getAttemptCount !== 0 || init.body != null) {
+        failTransport('contract_mismatch', lastPostStatus, 'initialize');
+        return Promise.reject(new Error('Unexpected GET probe.'));
+      }
+      getAttemptCount += 1;
+    } else if (method === 'POST') {
+      const rpc = parseOutgoingRpc(init.body);
+      const expectedMethod = EXPECTED_POST_METHODS[postAttemptCount];
+      const isInitNotification = expectedMethod === 'notifications/initialized';
+      if (!rpc
+          || !expectedMethod
+          || rpc.method !== expectedMethod
+          || (isInitNotification ? rpc.id !== undefined : rpc.id === undefined)
+          || rpc.params?.cursor !== undefined
+          || (postAttemptCount >= 2 && initialized202Count !== 1)) {
+        failTransport('contract_mismatch', lastPostStatus);
+        return Promise.reject(new Error('Unexpected outgoing MCP request.'));
+      }
+      rpcMethod = rpc.method;
+      postAttemptCount += 1;
+    } else {
+      failTransport('contract_mismatch', lastPostStatus);
+      return Promise.reject(new Error('Unsupported HTTP method.'));
+    }
+
     const stageOverride = method === 'GET' ? 'initialize' : undefined;
     const signal = init.signal ? AbortSignal.any([probeSignal, init.signal]) : probeSignal;
     httpRequests += 1;
@@ -455,6 +517,7 @@ export async function runMonitor(options = {}) {
             }
             throw error;
           }
+          completedGet405Count += 1;
           return new Response(bytes.byteLength ? bytes : null, {
             status: 405,
             statusText: response.statusText,
@@ -477,8 +540,13 @@ export async function runMonitor(options = {}) {
         await response.body?.cancel?.().catch(() => {});
         throw new Error('HTTP error.');
       }
-      if (status === 202) {
-        initializedAccepted = true;
+      if (rpcMethod === 'notifications/initialized') {
+        if (status !== 202) {
+          failTransport('contract_mismatch', status);
+          await response.body?.cancel?.().catch(() => {});
+          throw new Error('Expected 202 for notifications/initialized.');
+        }
+        initialized202Count += 1;
         lastPostStatus = 202;
         await response.body?.cancel?.().catch(() => {});
         return new Response(null, {status: 202, statusText: response.statusText, headers: response.headers});
@@ -510,7 +578,14 @@ export async function runMonitor(options = {}) {
     return task;
   };
 
-  const client = new Client({name: 'alert-evidence-review-monitor', version: '0.1.0'});
+  const client = new Client(
+    {name: 'alert-evidence-review-monitor', version: '0.1.0'},
+    {
+      enforceStrictCapabilities: true,
+      listMaxPages: 1,
+      versionNegotiation: {mode: 'legacy'},
+    }
+  );
   const transport = new StreamableHTTPClientTransport(endpointUrl, {
     fetch: safeFetch,
     requestInit: {redirect: 'manual'},
@@ -539,11 +614,20 @@ export async function runMonitor(options = {}) {
         await client.connect(transport);
         await runSmoke(stagedClient, scratchReceipt, expected);
         smokeCompleted = true;
-        if (initializedAccepted && getTasks.length === 0) {
+        if (initialized202Count === 1 && getTasks.length === 0) {
           await new Promise(resolve => setImmediate(resolve));
         }
         if (getTasks.length > 0) {
           await Promise.all(getTasks);
+        }
+        if (initialized202Count !== 1
+            || getAttemptCount !== 1
+            || completedGet405Count !== 1
+            || postAttemptCount !== EXPECTED_POST_METHODS.length
+            || httpRequests !== EXPECTED_TOTAL_REQUESTS) {
+          const missingGet = getAttemptCount !== 1 || completedGet405Count !== 1;
+          failTransport('contract_mismatch', lastPostStatus, missingGet ? 'initialize' : undefined);
+          throw new Error('Incomplete MCP protocol sequence.');
         }
       })(),
       deadlineAbort.signal

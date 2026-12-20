@@ -8,6 +8,7 @@ import {createServer as createNetServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {Client, StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
 import {build as esbuild, stop as stopEsbuild} from 'esbuild';
 import {policyDocument} from '../src/evidence.js';
 import worker from '../src/worker.js';
@@ -697,6 +698,109 @@ test('contract errors on HTTP 200 trigger immediate contract_mismatch while post
   assert.equal(streamReset.summary.failureCode, 'transport_error');
   assert.equal(streamReset.summary.httpStatus, null);
   assertNoSentinels(JSON.stringify(streamReset), sentinels);
+
+  // 6. Enforce exact one-shot initialized 202, immediate 202 rejection on other RPCs, and single-page listings
+  const expected = {
+    sourceRevision: 'development-unbuilt',
+    policyVersion: policyDocument().policyVersion,
+  };
+  for (const [label, respond, expectedCode, expectedStatus] of [
+    ['initialized 200 {}', () => new Response('{}', {status: 200, headers: {'content-type': 'application/json'}}), 'contract_mismatch', 200],
+    ['initialized 204', () => new Response(null, {status: 204}), 'contract_mismatch', 204],
+    ['initialized 302', () => new Response(null, {status: 302, headers: {location: 'https://evil.invalid/mcp'}}), 'redirect_blocked', 302],
+    ['initialized 429', () => new Response('limit', {status: 429}), 'rate_limited', 429],
+    ['initialized 503', () => new Response('down', {status: 503}), 'http_error', 503],
+    ['initialized network error', () => { throw new TypeError('fetch failed SENTINEL_POST200_NET_ERR'); }, 'transport_error', null],
+    ['initialized hang', () => new Promise(() => {}), 'timeout', null],
+  ]) {
+    const isHang = label === 'initialized hang';
+    const res = await runMonitor({
+      enabled: true,
+      target: 'local',
+      expected,
+      timeoutMs: isHang ? 80 : 5000,
+      maxLatencyMs: isHang ? 80 : 5000,
+      fetchImpl: workerFetch({
+        onPost: async (_req, rpc) => (rpc?.method === 'notifications/initialized' ? respond() : null),
+      }),
+    });
+    assert.equal(res.exitCode, 1, label);
+    assert.equal(res.summary.failureCode, expectedCode, label);
+    assert.equal(res.summary.stage, 'initialize', label);
+    assert.equal(res.summary.httpStatus, expectedStatus, label);
+    assert.equal(res.summary.httpRequests, 2, label);
+    assert.equal(res.summary.identityVerified, false, label);
+    assertNoSentinels(JSON.stringify(res), sentinels);
+  }
+
+  for (const [targetMethod, expectedStage] of [
+    ['initialize', 'initialize'],
+    ['tools/list', 'discover_tools'],
+    ['resources/list', 'discover_resources'],
+    ['resources/read', 'read_policy'],
+    ['tools/call', 'call_tool'],
+  ]) {
+    const startedAt = performance.now();
+    const res = await runMonitor({
+      enabled: true,
+      target: 'local',
+      expected,
+      timeoutMs: 5000,
+      maxLatencyMs: 5000,
+      fetchImpl: workerFetch({
+        onPost: async (_req, rpc) => (rpc?.method === targetMethod ? new Response(null, {status: 202}) : null),
+      }),
+    });
+    assert.ok(performance.now() - startedAt < 1000, `Unexpected delayed timeout on ${targetMethod} 202`);
+    assert.equal(res.exitCode, 1, targetMethod);
+    assert.equal(res.summary.failureCode, 'contract_mismatch', targetMethod);
+    assert.equal(res.summary.stage, expectedStage, targetMethod);
+    assert.equal(res.summary.httpStatus, 202, targetMethod);
+    assert.equal(res.summary.failureThreshold, 1, targetMethod);
+    assert.equal(res.summary.identityVerified, false, targetMethod);
+  }
+
+  for (const [listMethod, key, emptyFirstPage, expectedStage, maxRequests] of [
+    ['tools/list', 'tools', true, 'discover_tools', 4],
+    ['tools/list', 'tools', false, 'discover_tools', 4],
+    ['resources/list', 'resources', true, 'discover_resources', 5],
+    ['resources/list', 'resources', false, 'discover_resources', 5],
+  ]) {
+    let listCalls = 0;
+    const res = await runMonitor({
+      enabled: true,
+      target: 'local',
+      expected,
+      fetchImpl: workerFetch({
+        onPost: async (_req, rpc, forward) => {
+          if (rpc?.method !== listMethod) return null;
+          listCalls += 1;
+          const real = await (await forward()).text();
+          const dataLine = real.split('\n').find(line => line.startsWith('data: '));
+          const parsed = JSON.parse(dataLine ? dataLine.slice(6) : real);
+          if (listCalls === 1) {
+            return new Response(JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: {
+                [key]: emptyFirstPage ? [] : parsed.result[key],
+                nextCursor: 'cursor-SENTINEL_RPC_ERROR',
+              },
+            }), {status: 200, headers: {'content-type': 'application/json'}});
+          }
+          return new Response(JSON.stringify(parsed), {status: 200, headers: {'content-type': 'application/json'}});
+        },
+      }),
+    });
+    assert.equal(listCalls, 1, `${listMethod} must not request page 2`);
+    assert.ok(res.summary.httpRequests <= maxRequests, `${listMethod} exceeded request budget: ${res.summary.httpRequests}`);
+    assert.equal(res.exitCode, 1, listMethod);
+    assert.equal(res.summary.failureCode, 'contract_mismatch', listMethod);
+    assert.equal(res.summary.stage, expectedStage, listMethod);
+    assert.equal(res.summary.httpStatus, 200, listMethod);
+    assert.equal(res.summary.identityVerified, false, listMethod);
+    assertNoSentinels(JSON.stringify(res), sentinels);
+  }
 });
 
 test('monitor enforces hard timeout, CI-safe mid-call timeout, latency threshold, HTTP errors, OAuth guard, and identity mismatch', async () => {
@@ -823,9 +927,138 @@ test('CLI subprocess silences SDK console warnings and standalone timers keep pr
   assert.equal(standaloneSummary.failureCode, 'timeout');
   assert.equal(standaloneSummary.alertStatus, 'failed');
 
-  // 2. Hostile server returning invalid x-mcp-header tool schema triggers zero stderr console leak
+  // 2. Imported runMonitor prevents SDK console.debug/warn diagnostics without global console patching and preserves overlapping caller logs
+  const makeDiagnosticStub = ({capabilities, badHeaderTool = false}) => async (_input, init = {}) => {
+    if (String(init.method ?? 'GET').toUpperCase() !== 'POST') {
+      return new Response('{}', {status: 405, headers: {'content-type': 'application/json'}});
+    }
+    const msg = JSON.parse(typeof init.body === 'string' ? init.body : new TextDecoder().decode(init.body));
+    if (msg.method === 'notifications/initialized') return new Response(null, {status: 202});
+    if (msg.method === 'server/discover') {
+      return new Response(JSON.stringify({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          resultType: 'complete',
+          supportedVersions: ['2026-07-28'],
+          capabilities,
+          serverInfo: {name: 'synthetic-stub', version: '0.1.0'},
+        },
+      }), {status: 200, headers: {'content-type': 'application/json'}});
+    }
+    if (msg.method === 'initialize') {
+      return new Response(JSON.stringify({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          protocolVersion: msg.params?.protocolVersion ?? '2025-03-26',
+          capabilities,
+          serverInfo: {name: 'synthetic-stub', version: '0.1.0'},
+        },
+      }), {status: 200, headers: {'content-type': 'application/json'}});
+    }
+    return new Response(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: badHeaderTool
+        ? {
+            resultType: 'complete',
+            ttlMs: 0,
+            cacheScope: 'private',
+            tools: [{
+              name: 'SENTINEL_SDK_WARN_TOOL',
+              inputSchema: {type: 'object', properties: {bad: {type: 'object', 'x-mcp-header': 'Authorization'}}},
+            }],
+          }
+        : {tools: [], resources: []},
+    }), {status: 200, headers: {'content-type': 'application/json'}});
+  };
+
+  const missingToolsFetch = makeDiagnosticStub({capabilities: {resources: {}}});
+  const missingResourcesFetch = async (input, init = {}) => {
+    if (String(init.method ?? 'GET').toUpperCase() === 'POST') {
+      const msg = JSON.parse(typeof init.body === 'string' ? init.body : new TextDecoder().decode(init.body));
+      if (msg.method === 'tools/list') {
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            tools: [
+              {name: 'compare_replays', inputSchema: {type: 'object'}},
+              {name: 'replay_evidence', inputSchema: {type: 'object'}},
+            ],
+          },
+        }), {status: 200, headers: {'content-type': 'application/json'}});
+      }
+    }
+    return makeDiagnosticStub({capabilities: {tools: {}}})(input, init);
+  };
+  const badHeaderFetch = makeDiagnosticStub({capabilities: {tools: {}, resources: {}}, badHeaderTool: true});
+
+  const observedLogs = [];
+  const originals = {
+    log: console.log,
+    info: console.info,
+    debug: console.debug,
+    warn: console.warn,
+    error: console.error,
+  };
+  const spies = {};
+  for (const level of Object.keys(originals)) {
+    spies[level] = (...args) => { observedLogs.push(`${level}:${args.map(String).join(' ')}`); };
+    console[level] = spies[level];
+  }
+  try {
+    // Controlled verification that unconfigured SDK Client emits both debug and warn diagnostics on these exact stubs
+    const debugClient = new Client({name: 'control-debug', version: '0.1.0'});
+    await debugClient.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:8788/mcp'), {fetch: missingToolsFetch}));
+    await debugClient.listTools();
+    await debugClient.close();
+
+    const warnClient = new Client({name: 'control-warn', version: '0.1.0'}, {versionNegotiation: {mode: 'auto'}});
+    await warnClient.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:8788/mcp'), {fetch: badHeaderFetch}));
+    await warnClient.listTools();
+    await warnClient.close();
+
+    assert.ok(observedLogs.some(entry => entry.startsWith('debug:Client.listTools()')));
+    assert.ok(observedLogs.some(entry => entry.startsWith('warn:[mcp-sdk] excluding tool')));
+
+    // Imported runMonitor concurrent runs emit zero SDK diagnostics while preserving overlapping caller logs
+    observedLogs.length = 0;
+    const p1 = runMonitor({enabled: true, target: 'local', fetchImpl: missingToolsFetch});
+    console.debug('caller-overlap-debug');
+    const p2 = runMonitor({enabled: true, target: 'local', fetchImpl: missingResourcesFetch});
+    console.warn('caller-overlap-warn');
+    const p3 = runMonitor({enabled: true, target: 'local', fetchImpl: badHeaderFetch});
+    console.log('caller-overlap-log');
+    for (const level of Object.keys(spies)) {
+      assert.equal(console[level], spies[level], `runMonitor must not patch global console.${level}`);
+    }
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    for (const level of Object.keys(spies)) {
+      assert.equal(console[level], spies[level]);
+    }
+    assert.deepEqual(observedLogs, [
+      'debug:caller-overlap-debug',
+      'warn:caller-overlap-warn',
+      'log:caller-overlap-log',
+    ]);
+    for (const [res, expectedStage] of [[r1, 'discover_tools'], [r2, 'discover_resources'], [r3, 'discover_tools']]) {
+      assert.equal(res.exitCode, 1);
+      assert.equal(res.summary.failureCode, 'contract_mismatch');
+      assert.equal(res.summary.stage, expectedStage);
+      assertNoSentinels(JSON.stringify(res), ['SENTINEL_SDK_WARN_TOOL']);
+    }
+  } finally {
+    for (const [level, fn] of Object.entries(originals)) {
+      console[level] = fn;
+    }
+  }
+
+  // 3. CLI path also emits zero stderr diagnostics for both missing capability and invalid x-mcp-header responses
   const sentinels = ['SENTINEL_SDK_WARN_TOOL', 'SENTINEL_HOSTILE_HEADER', 'SENTINEL_SERVER_BODY', '127.0.0.1'];
   const port = await getFreeLoopbackPort();
+  let serverMode = 'bad_header';
   const server = createHttpServer((req, res) => {
     let raw = '';
     req.setEncoding('utf8');
@@ -849,7 +1082,7 @@ test('CLI subprocess silences SDK console warnings and standalone timers keep pr
           id: msg.id,
           result: {
             protocolVersion: msg.params?.protocolVersion ?? '2025-03-26',
-            capabilities: {tools: {}, resources: {}},
+            capabilities: serverMode === 'missing_tools' ? {resources: {}} : {tools: {}, resources: {}},
             serverInfo: {name: 'SENTINEL_SERVER_BODY', version: '0.1.0'},
           },
         }));
@@ -876,17 +1109,20 @@ test('CLI subprocess silences SDK console warnings and standalone timers keep pr
     server.listen(port, '127.0.0.1', resolve);
   });
   try {
-    const run = await spawnAsync(
-      process.execPath,
-      [monitorScript, '--target', 'local', '--port', String(port)],
-      {cwd: mcpRoot, env: {...process.env, ALERT_LAB_MONITOR_ENABLED: '1'}}
-    );
-    assert.equal(run.status, 1);
-    assert.equal(run.stderr, '');
-    assertNoSentinels(run.stdout, sentinels);
-    const summary = validateStatusRecord(JSON.parse(run.stdout));
-    assert.equal(summary.failureCode, 'contract_mismatch');
-    assert.equal(summary.stage, 'discover_tools');
+    for (const mode of ['bad_header', 'missing_tools']) {
+      serverMode = mode;
+      const run = await spawnAsync(
+        process.execPath,
+        [monitorScript, '--target', 'local', '--port', String(port)],
+        {cwd: mcpRoot, env: {...process.env, ALERT_LAB_MONITOR_ENABLED: '1'}}
+      );
+      assert.equal(run.status, 1, mode);
+      assert.equal(run.stderr, '', mode);
+      assertNoSentinels(run.stdout, sentinels);
+      const summary = validateStatusRecord(JSON.parse(run.stdout));
+      assert.equal(summary.failureCode, 'contract_mismatch', mode);
+      assert.equal(summary.stage, 'discover_tools', mode);
+    }
   } finally {
     server.closeAllConnections?.();
     await new Promise(resolve => server.close(resolve));
