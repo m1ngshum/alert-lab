@@ -19,6 +19,7 @@ export const REHEARSAL_SCENARIOS = Object.freeze([
 ]);
 
 const MAX_RESPONSE_BYTES = 1024 * 1024;
+export const MAX_CONSECUTIVE_FAILURES = 100;
 const ENDPOINTS = Object.freeze({
   local: 'http://127.0.0.1:8788/mcp',
   staging: 'https://alert-evidence-staging.m1ngshum.com/mcp',
@@ -111,7 +112,7 @@ function hasValidCommonMetrics(record, minFailures = 0) {
     && isIntInRange(record.httpRequests, 0, 1000)
     && isIntInRange(record.checksPassed, 0, DEFAULTS.checksExpected)
     && record.checksExpected === DEFAULTS.checksExpected
-    && isIntInRange(record.consecutiveFailures, minFailures, 1000)
+    && isIntInRange(record.consecutiveFailures, minFailures, MAX_CONSECUTIVE_FAILURES)
     && isIntInRange(record.failureThreshold, 1, 10)
     && isIntInRange(record.elapsedMs, 0)
     && isIntInRange(record.maxLatencyMs, 50, 30000)
@@ -265,7 +266,7 @@ function normalizeOptions(options) {
   const failureThreshold = options.failureThreshold ?? DEFAULTS.failureThreshold;
   if (!isIntInRange(failureThreshold, 1, 5)) return invalid();
   const priorFailures = options.priorFailures ?? 0;
-  if (!isIntInRange(priorFailures, 0, 100)) return invalid();
+  if (!isIntInRange(priorFailures, 0, MAX_CONSECUTIVE_FAILURES)) return invalid();
   const sinkTimeoutMs = options.sinkTimeoutMs ?? DEFAULTS.sinkTimeoutMs;
   if (!isIntInRange(sinkTimeoutMs, 20, 10000)) return invalid();
 
@@ -603,7 +604,7 @@ export async function runMonitor(options = {}) {
   let alertRecord = null;
 
   if (status === 'failed') {
-    consecutiveFailures = priorFailures + 1;
+    consecutiveFailures = Math.min(MAX_CONSECUTIVE_FAILURES, priorFailures + 1);
     if (consecutiveFailures < effectiveThreshold) {
       alertStatus = 'suppressed';
     } else if (!alertSink) {
@@ -629,7 +630,9 @@ export async function runMonitor(options = {}) {
       });
       try {
         const delivery = await withBoundedTimeout(() => alertSink(alertRecord), sinkTimeoutMs);
-        alertStatus = delivery && typeof delivery === 'object' && delivery.ok === false ? 'failed' : 'delivered';
+        alertStatus = delivery !== null && typeof delivery === 'object' && delivery.ok === true
+          ? 'delivered'
+          : 'failed';
       } catch {
         alertStatus = 'failed';
       }

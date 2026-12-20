@@ -12,6 +12,7 @@ import {build as esbuild, stop as stopEsbuild} from 'esbuild';
 import {policyDocument} from '../src/evidence.js';
 import worker from '../src/worker.js';
 import {
+  MAX_CONSECUTIVE_FAILURES,
   REHEARSAL_SCENARIOS,
   TARGET_NAMES,
   createFakeAlertSink,
@@ -924,17 +925,105 @@ test('local failure notification rehearsal verifies threshold suppression, sanit
   assert.equal(delivered.httpStatus, 503);
   assertNoSentinels(JSON.stringify(delivered), ['SENTINEL_SECRET', 'alert-evidence-staging.m1ngshum.com']);
 
-  const falseSink = await runMonitor({
+  for (const [label, alertSink, expectedAlertStatus, expectedExit] of [
+    ['positive {ok:true}', async () => ({ok: true, detail: 'SENTINEL_SINK_DETAIL'}), 'delivered', 1],
+    ['undefined', async () => undefined, 'failed', 3],
+    ['null', async () => null, 'failed', 3],
+    ['false', async () => false, 'failed', 3],
+    ['empty object', async () => ({}), 'failed', 3],
+    ['{ok:0}', async () => ({ok: 0, detail: 'SENTINEL_SINK_DETAIL'}), 'failed', 3],
+    ['{ok:false}', async () => ({ok: false, detail: 'SENTINEL_SINK_DETAIL'}), 'failed', 3],
+    ['rejection', async () => { throw new Error('SENTINEL_SINK_DETAIL'); }, 'failed', 3],
+    ['timeout', () => new Promise(() => {}), 'failed', 3],
+  ]) {
+    const res = await runMonitor({
+      enabled: true,
+      target: 'local',
+      failureThreshold: 1,
+      timeoutMs: 5000,
+      sinkTimeoutMs: 40,
+      fetchImpl: async () => new Response('error SENTINEL_SINK_DETAIL', {status: 500}),
+      alertSink,
+    });
+    assert.equal(res.summary.alertStatus, expectedAlertStatus, label);
+    assert.equal(res.exitCode, expectedExit, label);
+    assertNoSentinels(JSON.stringify(res), ['SENTINEL_SINK_DETAIL']);
+  }
+
+  // Uniform 100 ceiling: saturate across failed runs (including failed delivery), reject >100 distinctly, reset on healthy run
+  assert.equal(MAX_CONSECUTIVE_FAILURES, 100);
+  assert.throws(() => validateStatusRecord({...secondTransient.summary, consecutiveFailures: 101}));
+  assert.throws(() => validateAlertRecord({...delivered, consecutiveFailures: 101}));
+
+  const overCeiling = await runMonitor({
     enabled: true,
     target: 'local',
-    failureThreshold: 1,
-    timeoutMs: 5000,
-    fetchImpl: async () => new Response('error', {status: 500}),
-    alertSink: async () => ({ok: false, detail: 'SENTINEL_SINK_DETAIL'}),
+    priorFailures: 101,
+    fetchImpl: () => { throw new Error('must not fetch'); },
   });
-  assert.equal(falseSink.exitCode, 3);
-  assert.equal(falseSink.summary.alertStatus, 'failed');
-  assertNoSentinels(JSON.stringify(falseSink), ['SENTINEL_SINK_DETAIL']);
+  assert.equal(overCeiling.exitCode, 2);
+  assert.equal(overCeiling.summary.status, 'failed');
+  assert.equal(overCeiling.summary.failureCode, 'invalid_config');
+  assert.equal(parseCliArgs(['--prior-failures', '101']).invalid, true);
+
+  const failFetch = async () => new Response('Unavailable SENTINEL_SECRET', {status: 503});
+  const ceilingSink = createFakeAlertSink();
+  let carried = (await runMonitor({
+    enabled: true,
+    target: 'local',
+    priorFailures: 99,
+    fetchImpl: failFetch,
+    alertSink: ceilingSink.sink,
+  })).summary.consecutiveFailures;
+  assert.equal(carried, 100);
+  assert.equal(ceilingSink.events.at(-1).consecutiveFailures, 100);
+
+  const saturatedDelivered = await runMonitor({
+    enabled: true,
+    target: 'local',
+    priorFailures: carried,
+    fetchImpl: failFetch,
+    alertSink: ceilingSink.sink,
+  });
+  assert.equal(saturatedDelivered.exitCode, 1);
+  assert.equal(saturatedDelivered.summary.consecutiveFailures, 100);
+  assert.equal(saturatedDelivered.alert.consecutiveFailures, 100);
+
+  const saturatedFailedDelivery = await runMonitor({
+    enabled: true,
+    target: 'local',
+    priorFailures: saturatedDelivered.summary.consecutiveFailures,
+    fetchImpl: failFetch,
+    alertSink: async () => undefined,
+  });
+  assert.equal(saturatedFailedDelivery.exitCode, 3);
+  assert.equal(saturatedFailedDelivery.summary.alertStatus, 'failed');
+  assert.equal(saturatedFailedDelivery.summary.consecutiveFailures, 100);
+
+  const healthyReset = await runMonitor({
+    enabled: true,
+    target: 'local',
+    priorFailures: saturatedFailedDelivery.summary.consecutiveFailures,
+    fetchImpl: workerFetch(),
+    alertSink: ceilingSink.sink,
+  });
+  assert.equal(healthyReset.exitCode, 0);
+  assert.equal(healthyReset.summary.status, 'ok');
+  assert.equal(healthyReset.summary.failureCode, null);
+  assert.equal(healthyReset.summary.consecutiveFailures, 0);
+  assert.equal(healthyReset.summary.alertStatus, 'not_needed');
+
+  const postResetTransient = await runMonitor({
+    enabled: true,
+    target: 'local',
+    failureThreshold: 2,
+    priorFailures: healthyReset.summary.consecutiveFailures,
+    fetchImpl: failFetch,
+    alertSink: ceilingSink.sink,
+  });
+  assert.equal(postResetTransient.exitCode, 1);
+  assert.equal(postResetTransient.summary.consecutiveFailures, 1);
+  assert.equal(postResetTransient.summary.alertStatus, 'suppressed');
 
   const tempDir = await mkdtemp(join(tmpdir(), 'alert-monitor-rehearse-'));
   try {
