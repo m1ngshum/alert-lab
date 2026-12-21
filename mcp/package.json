@@ -8,6 +8,7 @@
     "test": "node --test test/*.test.mjs",
     "build": "node scripts/build.mjs",
     "smoke": "node scripts/smoke.mjs",
+    "monitor": "node scripts/monitor.mjs",
     "package": "node review/export.mjs && python3 scripts/package.py"
   },
   "dependencies": {
