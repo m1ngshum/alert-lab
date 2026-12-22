@@ -205,6 +205,58 @@ Official Cloudflare documentation verified on **20 December 2026**:
   - **No `/privacy` change required for M2 aggregate + synthetic baseline:** keeping `observability` disabled (`false`) in `cloudflare.config.ts`, reading only Cloudflare's built-in aggregate metrics and running the external synthetic monitor with allowlisted non-identifying alert fields adds no application evidence storage, body logging or per-request log persistence. The existing owner-approved production `/privacy` and `/terms` disclosures remain accurate.
   - **Material review required before enabling per-request telemetry:** turning on Workers Logs, Invocation Logs, Traces or Issues (`observability.enabled = true`), OpenTelemetry/Tail export, or custom Workers Analytics Engine bindings would introduce 7-day+ application-configured per-invocation metadata retention (`cf-connecting-ip`, headers, URLs and Ray/Trace IDs). Treat any such change as material: obtain explicit owner approval, review whether `/privacy` requires an explicit 7-day invocation-log retention disclosure, and re-verify the resulting Worker configuration and bundle before activation.
 
+## Offline functional boundary validation (no hosted capacity claimed)
+
+`scripts/validate-offline.mjs` (`npm run validate:offline`) exercises the Worker HTTP boundary (`src/worker.js`), MCP server tool wrapper (`src/server.js`), strict Zod schemas and evaluator (`src/evidence.js`), existing SDK smoke cases (`scripts/smoke.mjs`, `review/cases.mjs`) and the checked-in synthetic HTTP-400 suite (`../examples/http400/replay.json`) strictly in memory using deterministic test doubles. It starts no server, blocks network egress, accepts no URLs or load/concurrency knobs, writes no files and makes **no hosted capacity, throughput or Cloudflare runtime performance claim**.
+
+### Local execution
+
+From `mcp/`, after verifying `mcp/package.json` names `alert-evidence-review` and installing locked dependencies (`npm ci --ignore-scripts`):
+
+```sh
+npm run --silent validate:offline
+```
+
+- **Fixed offline contract and exit codes:** accepts zero CLI arguments (`exitCode = 2` with `status: "invalid_args"` if any flag, URL or input argument is supplied, without echoing arguments), exits `0` (`status: "ok"`) only when all `11` deterministic scenarios match expected semantic or refusal outcomes, and exits `1` (`status: "failed"`) on any scenario mismatch or blocked egress/redirect attempt.
+- **Privacy-preserving aggregate output:** emits one allowlisted `mcp_m3_offline_validation` JSON line reporting configured limits, scenario name, simulation mode (`in_memory_worker` vs `simulated_rate_limiter`), `expectedOutcome` vs `observedOutcome`, sorted HTTP status sets, request/step/UTF-8 byte counts, and advisory-only local Node `elapsedMs` and `cpuMicros` (`timingGate: "advisory_only"` — never used as a pass/fail timing gate). Request/response bodies, case IDs, URLs, IP keys, revision digests, stack traces and SDK console diagnostics are omitted.
+
+### Reviewed configuration, separate limits and scenario coverage
+
+Reviewed against [src/worker.js](src/worker.js), [src/server.js](src/server.js), [src/evidence.js](src/evidence.js) and [cloudflare.config.ts](cloudflare.config.ts):
+
+- **UTF-8 input byte limit (`maxInputBytes = 1,048,576` bytes / `1 MiB`):** enforced on actual UTF-8 byte length rather than JavaScript UTF-16 `string.length`, via both `Content-Length` validation and streaming `readBounded` cancellation (`HTTP 413`) prior to JSON parsing (`input_bytes_exact_1mib` confirms semantic replay success at exact `1,048,576` UTF-8 bytes with multi-byte characters where `string.length < 1,048,576`; `input_bytes_over_1mib` confirms stream cancellation and `HTTP 413` at `1,048,577` UTF-8 bytes with no partial data).
+- **Schema step limit (`maxSteps = 100` combined steps):** `mcp_smoke_and_example_replay`, `representative_compare`, `max_steps_replay_100` and `max_steps_compare_100` verify semantic decisions, expectation totals and change alignment for compact representative suites and `100` combined steps (`100`-step replay, `50 + 50` and `99 + 1` comparisons). `over_limit_steps_101` verifies `101` combined steps are refused for both tools (`HTTP 200` with MCP `isError: true` and no `structuredContent` or partial report). Callers and validators must check semantic MCP tool results rather than assuming success from `HTTP 200`.
+- **Separate output caps — inner `toolResult` reply budget vs outer Worker `512 KiB` guard:**
+  - **Inner MCP `toolResult` reply budget (`523,264` UTF-8 bytes / `maxOutputBytes - 1024` in `src/server.js`):** bounds serialized `{ content, structuredContent }` JSON. Overflow returns `isError: true` over `HTTP 200` with a fixed refusal message and no partial report (`output_cap_tool_reply_budget`). Because `replay_evidence` serializes both structured JSON and backslash-escaped Markdown, **not all schema-valid 100-step shapes fit within `523,264` bytes** (compact 100-step suites succeed around `188 KiB`, whereas verbose 100-step suites with long punctuation-heavy IDs and multi-reason decisions exceed `511 KiB` and are deterministically refused).
+  - **Outer Worker HTTP envelope guard (`524,288` UTF-8 bytes / `512 KiB` in `src/worker.js`):** bounds the serialized HTTP/JSON-RPC response stream via `readBounded(response.body, maxOutputBytes)`. A tool reply within `523,264` bytes whose outer JSON-RPC framing pushes the HTTP response past `524,288` bytes is rejected with `HTTP 422` (`Report exceeds 512 KiB. Use a smaller suite.`) and zero partial report bytes (`output_cap_worker_envelope_422`).
+- **Schema/HTTP boundary refusals and deployment config (`invalid_schema_and_http_fixtures`):** verifies MCP schema rejections (`200` + `isError: true` without echoing unrecognized secret values) alongside direct Worker HTTP rejections for disallowed `Host` (`403`, single-host `ALLOWED_HOSTS`, `workersDev: false`), disallowed `Origin` (`403`), non-`POST`/`OPTIONS` `/mcp` methods (`405`), non-`identity` encoding or non-JSON content types (`415`), malformed JSON or JSON-RPC batches (`400`) and missing `RATE_LIMITER` (`503`). `cloudflare.config.ts` keeps `observability` disabled (`false`), compatibility date `2026-11-13`, and omits custom limits metadata rejected on Workers Free.
+
+### Approximate per-location limiter behavior, shared proxies and quota caveats
+
+- **Simulated vs live rate limiting:** `simulated_shared_client_limiter` models `simple: { limit: 30, period: 60 }` with a small deterministic single-bucket stub (`simulation: "simulated_rate_limiter"`), confirming `src/worker.js` keys on `cf-connecting-ip` (fallback `'unidentified'`) and deducts tokens on `/mcp` before method/body checks (`2 × 13` MCP smoke requests + `4` tool calls = `30 / 30` allowed; request `31` returns `HTTP 429` with `Retry-After: 60`; an independent client key still succeeds; `+60 s` resets the simulated window). In production (`2026111302`) and staging (`2026111301`), Cloudflare `ratelimit` counts are **approximate and maintained separately per Cloudflare data center (colo)**, not a strict global per-IP cap.
+- **Shared-proxy / NAT contention:** callers behind corporate proxies, carrier-grade NAT, VPNs or shared cloud/CI runners share one `cf-connecting-ip` allowance in a given colo (`3` standard 13-request MCP sessions within `60 s` = `39 > 30`, inducing `HTTP 429`).
+- **Platform quota and runtime limits:** the limiter is neither authentication nor a global quota or spend control. Worker-handled rejections (`400`/`403`/`405`/`413`/`415`/`422`/`429`) still consume the **account-wide Workers Free `100,000` requests/day** cap (`00:00 UTC` reset; Error `1027` when exhausted), and valid requests within application limits can still fail if they exceed **Workers Free `10 ms` (`10,000 µs`) CPU/invocation** (Error `1102`) or **`128 MB` isolate memory**.
+
+### Controls and provider measurements left unverified offline
+
+Local in-memory execution does not verify:
+
+1. Live Cloudflare TLS, custom-domain routing, disabled `workers.dev`, active version/asset parity, managed WAF/DDoS filtering or the two-host Browser Integrity Check (BIC) exception rule (`07ea29093a0846a6ad10884352f3fdcc` / `598604b108ed418795d2e5371d873aa7`).
+2. Real Cloudflare `ratelimit` binding enforcement in a live colo and real edge `cf-connecting-ip` attribution.
+3. Actual Cloudflare Workers Free isolate CPU (`workersInvocationsAdaptive` `quantiles.cpuTimeP50` / `cpuTimeP99` in `µs` against the `10,000 µs` cap), isolate memory against `128 MB`, and network/edge latency on `100`-step and `1 MiB` payloads (local Node `cpuMicros` and `elapsedMs` are not `workerd` or Cloudflare edge runtime measurements).
+4. Current live account Workers Free plan status and remaining daily request headroom across the Cloudflare account.
+
+### Proposed bounded staging validation scope and stop criteria (for owner decision only)
+
+No remote target is contacted by `validate:offline`, and no staging capacity or boundary traffic is authorized here. If `m1ngshum` later authorizes a live M3 validation pass, keep it strictly bounded to **isolated `staging` (`https://alert-evidence-staging.m1ngshum.com/mcp`) — never `production`** — from one serialized operator client (`concurrency = 1`, `maxRetries = 0`, synthetic fixtures only, `observability` kept `false`, no stress/flood load and no WAF/limiter bypass testing):
+
+- **Pre-check gate:** confirm active staging deployment/receipt parity (`/health`, `/policy`, staging recording asset SHA256), two-host BIC rule parity, and account-wide daily Worker requests `< 50,000 / 100,000` (`< 50%`).
+- **Bounded request budget (hard cap `<= 80` total requests, `< 0.1%` of daily Free quota, split across two 60-second windows):**
+  1. *Functional and payload-boundary window (`<= 22` requests, below the `30 / 60 s` limiter):* one 13-request receipt-bound `smoke`/`monitor` run (`13`), `1` compact 100-step `replay_evidence`, `1` compact `50 + 50` `compare_replays`, `1` `101`-step schema refusal (`200` + `isError: true`), `1` exact-`1 MiB` (`1,048,576`-byte) valid replay, `1` `1,048,577`-byte `413` refusal, `1` verbose 100-step `toolResult` refusal (`200` + `isError: true`), `1` outer `512 KiB` envelope `422` refusal, and `2` HTTP boundary refusals (disallowed `Origin` `403` and `PUT /mcp` `405`), followed by a `>= 65 s` cooldown.
+  2. *Single-IP limiter window (`<= 36` requests after cooldown):* up to `35` serialized minimal synthetic `/mcp` POSTs within one `60 s` window from the single authorized operator IP to observe approximate per-colo `HTTP 429` (`Retry-After: 60`) onset near `~30` requests, followed by a `>= 65 s` cooldown and `1` recovery check (`<= 58` expected requests total; hard ceiling `80`).
+- **Aggregate provider evidence to record (bodies disabled):** per-case status/semantic result and client elapsed time, plus post-window Cloudflare aggregate `workersInvocationsAdaptive` (`sum.requests`, `sum.errors`, `quantiles.cpuTimeP50` / `cpuTimeP99` in `µs` vs the `10,000 µs` Free cap) and `httpRequestsAdaptiveGroups` (`429` and `5xx` counts).
+- **Immediate stop criteria (abort immediately with zero retries):** reaching the `80`-request hard cap; any `5xx`, Cloudflare Error `1102` (`Exceeded CPU limit`), memory error or Error `1027` (daily quota); account daily Worker usage reaching `>= 80,000 / 100,000` (`80%`) or any production monitor degradation; any `identity_mismatch`, `contract_mismatch`, redirect or unexpected `403` / BIC Error `1010`; or any target drift off `alert-evidence-staging.m1ngshum.com`.
+
 ## Incident triage
 
 - **429:** inspect traffic and shared-client contention. Honor retry-after; do not routinely disable the limiter.
