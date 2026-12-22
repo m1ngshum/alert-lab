@@ -194,6 +194,22 @@ test('offline validation passes all 12 scenarios without exiting or mutating cal
   assert.throws(() => validateScenarioRecord({...sample, passed: false, observedOutcome: sample.expectedOutcome}));
   assert.throws(() => validateOfflineReport({...report, extra: 'SENTINEL_FIELD'}));
   assert.throws(() => validateOfflineReport({...report, totalRequests: report.totalRequests + 1}));
+  for (const contradictoryCode of [
+    'invalid_args',
+    'invalid_config',
+    'fixture_error',
+    'timeout',
+    'egress_blocked',
+    'scenario_mismatch',
+    'execution_error',
+  ]) {
+    assert.throws(
+      () => validateOfflineReport({...report, failureCode: contradictoryCode}),
+      `status "ok" must reject non-null failureCode ${contradictoryCode}`
+    );
+  }
+  assert.throws(() => validateOfflineReport({...buildInvalidArgsReport(), status: 'failed', failureCode: null}));
+  assert.throws(() => validateOfflineReport({...buildInvalidArgsReport(), status: 'ok', failureCode: null}));
   assert.equal(buildInvalidArgsReport().status, 'invalid_args');
 
   const delayed = createCountingFaultWorker({
@@ -285,20 +301,27 @@ test('table-driven SDK transport contract enforces GET 405, POST 200/202, reconn
     },
     {
       name: 'persistent initialization 500 stops dependent shared-client tests with prerequisite_failed',
-      before: async ({req, method}) => {
-        if (method === 'POST' && !req.headers.get('cf-connecting-ip')) {
-          const text = await req.clone().text().catch(() => '');
-          if (text.includes('"method":"initialize"')) {
-            return new Response('{"error":"SENTINEL_PERSISTENT_500"}', {
-              status: 500,
-              headers: {'content-type': 'application/json', 'cache-control': 'no-store'},
-            });
-          }
+      before: ({callIndex, method, clientIp}) => {
+        if (callIndex <= 2 && method === 'POST' && !clientIp) {
+          return new Response('{"error":"SENTINEL_PERSISTENT_500"}', {
+            status: 500,
+            headers: {'content-type': 'application/json', 'cache-control': 'no-store'},
+          });
         }
       },
       scenario: 'max_steps_replay_100',
       outcome: 'prerequisite_failed',
       failureCode: 'scenario_mismatch',
+      expectedFailed: [
+        'mcp_smoke_and_example_replay',
+        'representative_compare',
+        'max_steps_replay_100',
+        'max_steps_compare_100',
+        'max_steps_compare_asymmetric_100',
+        'over_limit_steps_101',
+        'invalid_schema_and_http_fixtures',
+        'output_cap_tool_reply_budget',
+      ],
     },
     {
       name: 'limiter background GET throw propagates failure',
@@ -363,6 +386,12 @@ test('table-driven SDK transport contract enforces GET 405, POST 200/202, reconn
     assert.equal(res.report.status, 'failed', item.name);
     assert.equal(res.report.failureCode, item.failureCode, item.name);
     assert.equal(res.report.totalRequests, fault.calls, `${item.name}: request count mismatch`);
+    const expectedFailed = item.expectedFailed ?? (item.failureCode === 'timeout' ? [...SCENARIO_IDS] : [item.scenario]);
+    assert.deepEqual(
+      res.report.scenarios.filter(s => !s.passed).map(s => s.scenario),
+      expectedFailed,
+      `${item.name}: unexpected failed scenario set`
+    );
     const target = res.report.scenarios.find(s => s.scenario === item.scenario);
     assert.equal(target.passed, false, item.name);
     assert.equal(target.observedOutcome, item.outcome, item.name);
@@ -533,10 +562,11 @@ test('table-driven semantic tuple, refusal shape, 524289-byte response cap, 2-pu
       name: 'streamed overflow rejecting after 1 pull instead of exact 2 pulls then cancel fails',
       scenario: 'input_bytes_over_1mib',
       outcome: 'semantic_mismatch',
-      before: async ({req, method}) => {
-        if (method === 'POST' && !req.headers.get('content-length')) {
+      before: async ({req, method, callIndex}) => {
+        if (callIndex === 34 && method === 'POST' && !req.headers.get('content-length')) {
           const reader = req.body.getReader();
-          await reader.read(); // Only 1 pull (524,288 bytes) before premature cancel
+          const first = await reader.read();
+          assert.equal(first.value?.byteLength, 524_288);
           await reader.cancel();
           reader.releaseLock();
           return new Response(JSON.stringify({error: 'Request exceeds 1 MiB.'}), {
@@ -550,15 +580,14 @@ test('table-driven semantic tuple, refusal shape, 524289-byte response cap, 2-pu
       name: 'streamed overflow consuming 3rd chunk instead of cancelling at 2nd pull fails',
       scenario: 'input_bytes_over_1mib',
       outcome: 'semantic_mismatch',
-      before: async ({req, method}) => {
-        if (method === 'POST' && !req.headers.get('content-length')) {
+      before: async ({req, method, callIndex}) => {
+        if (callIndex === 34 && method === 'POST' && !req.headers.get('content-length')) {
           const text = await req.text();
-          if (Buffer.byteLength(text, 'utf8') > maxInputBytes) {
-            return new Response(JSON.stringify({error: 'Request exceeds 1 MiB.'}), {
-              status: 413,
-              headers: {'content-type': 'application/json', 'cache-control': 'no-store'},
-            });
-          }
+          assert.equal(Buffer.byteLength(text, 'utf8'), maxInputBytes + 1 + 64);
+          return new Response(JSON.stringify({error: 'Request exceeds 1 MiB.'}), {
+            status: 413,
+            headers: {'content-type': 'application/json', 'cache-control': 'no-store'},
+          });
         }
       },
     },
@@ -566,9 +595,9 @@ test('table-driven semantic tuple, refusal shape, 524289-byte response cap, 2-pu
       name: 'UTF-16 string.length check instead of UTF-8 byte cap',
       scenario: 'input_bytes_over_1mib',
       outcome: 'unexpected_accept',
-      before: async ({req, method}) => {
-        if (method === 'POST' && !req.headers.get('content-length')) {
-          const text = await req.clone().text();
+      before: async ({req, method, callIndex}) => {
+        if (callIndex === 34 && method === 'POST' && !req.headers.get('content-length')) {
+          const text = await req.text();
           if (Buffer.byteLength(text, 'utf8') > maxInputBytes && text.length <= maxInputBytes) {
             return Response.json({jsonrpc: '2.0', id: 1, result: {ok: true}});
           }
@@ -612,6 +641,11 @@ test('table-driven semantic tuple, refusal shape, 524289-byte response cap, 2-pu
     assert.equal(res.exitCode, 1, item.name);
     assert.equal(res.report.status, 'failed', item.name);
     assert.equal(res.report.totalRequests, fault.calls, `${item.name}: request count mismatch`);
+    assert.deepEqual(
+      res.report.scenarios.filter(s => !s.passed).map(s => s.scenario),
+      [item.scenario],
+      `${item.name}: only the intended scenario must fail`
+    );
     const target = res.report.scenarios.find(s => s.scenario === item.scenario);
     assert.equal(target.passed, false, item.name);
     assert.equal(target.observedOutcome, item.outcome, item.name);

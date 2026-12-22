@@ -194,9 +194,9 @@ export function validateOfflineReport(report) {
       || frozen.kind !== 'mcp_m3_offline_validation'
       || frozen.mode !== 'offline_in_memory'
       || !ALLOWED_REPORT_STATUSES.has(frozen.status)
-      || !(frozen.failureCode === null ? frozen.status === 'ok' : ALLOWED_FAILURE_CODES.has(frozen.failureCode))
-      || (frozen.status === 'invalid_args' && frozen.failureCode !== 'invalid_args')
-      || (frozen.status === 'failed' && frozen.failureCode === 'invalid_args')
+      || ((frozen.status === 'ok') !== (frozen.failureCode === null))
+      || (frozen.failureCode !== null && !ALLOWED_FAILURE_CODES.has(frozen.failureCode))
+      || ((frozen.status === 'invalid_args') !== (frozen.failureCode === 'invalid_args'))
       || frozen.networkEgress !== 'blocked'
       || frozen.timingGate !== 'advisory_only'
       || !Array.isArray(frozen.scenarios)
