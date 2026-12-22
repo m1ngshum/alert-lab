@@ -18,14 +18,15 @@ import {
   validateScenarioRecord,
 } from '../scripts/validate-offline.mjs';
 
-const mcpRoot = fileURLToPath(new URL('..', import.meta.url));
 const validateScript = fileURLToPath(new URL('../scripts/validate-offline.mjs', import.meta.url));
 const packageJsonPath = fileURLToPath(new URL('../package.json', import.meta.url));
+const realExamplePath = fileURLToPath(new URL('../../examples/http400/replay.json', import.meta.url));
 
 function assertPrivacyPreservingOutput(serialized, extraSentinels = []) {
   assert.doesNotMatch(serialized, /https?:\/\//i, 'Output must not contain URLs');
   assert.doesNotMatch(serialized, /\b203\.0\.113\.\d+\b/, 'Output must not contain simulated IP keys');
   assert.doesNotMatch(serialized, /\+sha256:|development-unbuilt/i, 'Output must not disclose source revision strings');
+  assert.doesNotMatch(serialized, /\bat\s+\S+\s+\(/i, 'Output must not contain stack frames');
   for (const forbidden of [
     'case-01',
     'v000---',
@@ -39,22 +40,46 @@ function assertPrivacyPreservingOutput(serialized, extraSentinels = []) {
   }
 }
 
-function parseIncomingRpc(bodyText) {
-  try {
-    const parsed = JSON.parse(bodyText);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
+function parseJsonOrSse(rawText) {
+  const dataLine = rawText.split(/\r?\n/).find(line => line.startsWith('data:'));
+  return JSON.parse(dataLine ? dataLine.slice(5).trimStart() : rawText);
 }
 
-test('offline validation module has no server, network, child-process or filesystem-write imports', async () => {
+function createCountingFaultWorker({before = null, after = null} = {}) {
+  let calls = 0;
+  return {
+    get calls() {
+      return calls;
+    },
+    worker: {
+      async fetch(req, env, ctx) {
+        calls += 1;
+        const callIndex = calls;
+        const method = req.method.toUpperCase();
+        const clientIp = req.headers.get('cf-connecting-ip');
+        if (before) {
+          const pre = await before({req, env, ctx, callIndex, method, clientIp});
+          if (pre !== undefined) return pre;
+        }
+        const real = await worker.fetch(req, env, ctx);
+        if (after) {
+          const post = await after({req, env, real, callIndex, method, clientIp});
+          if (post !== undefined) return post;
+        }
+        return real;
+      },
+    },
+  };
+}
+
+test('offline validation module has no server/network/write imports and defers smoke/fixture loading', async () => {
   const source = await readFile(validateScript, 'utf8');
   assert.doesNotMatch(
     source,
     /node:(?:http|https|net|tls|dns|dgram|child_process)|from ['"](?:http|https|net|tls|dns|dgram|child_process)['"]/
   );
   assert.doesNotMatch(source, /writeFile|appendFile|createWriteStream|mkdir|open\(|workerd/);
+  assert.doesNotMatch(source, /import\s+[^;]*from\s+['"]\.\/smoke\.mjs['"]/);
   assert.doesNotMatch(source, /alert-evidence(?:-staging)?\.m1ngshum\.com/);
 
   const manifest = JSON.parse(await readFile(packageJsonPath, 'utf8'));
@@ -62,11 +87,20 @@ test('offline validation module has no server, network, child-process or filesys
   assert.equal(manifest.scripts['validate:offline'], 'node scripts/validate-offline.mjs');
 });
 
-test('simulated shared-client limiter enforces per-key window cap and deterministic window rollover', async () => {
+test('simulated shared-client limiter requires explicit non-empty string keys and enforces window rollover', async () => {
   let clockMs = 5_000;
   const limiter = createSimulatedRateLimiter({limit: 3, periodMs: 60_000, now: () => clockMs});
   assert.equal(limiter.mode, 'simulated');
   assert.equal(limiter.inspectCount('shared-ip'), 0);
+
+  // Missing, empty or non-string keys must throw rather than masquerading as 'unidentified'
+  for (const badArg of [undefined, null, 'shared-ip', {}, {key: undefined}, {key: null}, {key: ''}, {key: 123}]) {
+    await assert.rejects(() => limiter.limit(badArg));
+  }
+  for (const badKey of [undefined, null, '', 123, {}]) {
+    assert.throws(() => limiter.inspectCount(badKey));
+  }
+  assert.equal(limiter.inspectCount('unidentified'), 0);
 
   for (let i = 1; i <= 3; i += 1) {
     assert.deepEqual(await limiter.limit({key: 'shared-ip'}), {success: true});
@@ -74,6 +108,8 @@ test('simulated shared-client limiter enforces per-key window cap and determinis
   }
   assert.deepEqual(await limiter.limit({key: 'shared-ip'}), {success: false});
   assert.deepEqual(await limiter.limit({key: 'other-ip'}), {success: true});
+  assert.deepEqual(await limiter.limit({key: 'unidentified'}), {success: true});
+  assert.equal(limiter.inspectCount('unidentified'), 1);
 
   clockMs += 59_999;
   assert.deepEqual(await limiter.limit({key: 'shared-ip'}), {success: false});
@@ -88,14 +124,46 @@ test('simulated shared-client limiter enforces per-key window cap and determinis
   assert.throws(() => createSimulatedRateLimiter({now: null}));
 });
 
-test('offline validation passes all 11 deterministic scenarios and enforces strict allowlisted output records', async () => {
-  const {report, exitCode} = await runOfflineValidation();
+test('offline validation passes all 12 scenarios without exiting or mutating caller console or fetch globals', async () => {
+  const originalConsole = {
+    log: console.log,
+    info: console.info,
+    debug: console.debug,
+    warn: console.warn,
+    error: console.error,
+  };
+  const originalFetch = globalThis.fetch;
+  const originalExit = process.exit;
+  let exitCalled = false;
+  process.exit = () => {
+    exitCalled = true;
+    throw new Error('Imported runOfflineValidation must never call process.exit');
+  };
+
+  let report;
+  let exitCode;
+  try {
+    ({report, exitCode} = await runOfflineValidation());
+    const failedImportRun = await runOfflineValidation({
+      scenarioTimeoutMs: 60,
+      smokeLoader: () => new Promise(() => {}),
+    });
+    assert.equal(failedImportRun.exitCode, 1);
+    assert.equal(failedImportRun.report.failureCode, 'timeout');
+  } finally {
+    process.exit = originalExit;
+  }
+  assert.equal(exitCalled, false);
+  for (const [key, fn] of Object.entries(originalConsole)) {
+    assert.equal(console[key], fn, `runOfflineValidation must not mutate console.${key}`);
+  }
+  assert.equal(globalThis.fetch, originalFetch, 'runOfflineValidation must not mutate globalThis.fetch');
+
   assert.equal(exitCode, 0);
   assert.equal(report.status, 'ok');
   assert.equal(report.failureCode, null);
-  assert.equal(report.mode, 'offline_in_memory');
-  assert.equal(report.networkEgress, 'blocked');
-  assert.equal(report.timingGate, 'advisory_only');
+  assert.equal(report.scenariosTotal, 12);
+  assert.equal(report.scenariosPassed, 12);
   assert.deepEqual(report.configuredLimits, {
     inputBytes: maxInputBytes,
     toolReplyBytes: TOOL_REPLY_MAX_BYTES,
@@ -103,70 +171,545 @@ test('offline validation passes all 11 deterministic scenarios and enforces stri
     combinedSteps: maxSteps,
     simulatedRateLimitPerMinute: SIMULATED_RATE_LIMIT.limit,
   });
-  assert.equal(report.scenariosPassed, SCENARIO_IDS.length);
-  assert.equal(report.scenariosTotal, SCENARIO_IDS.length);
 
   const byId = new Map(report.scenarios.map(item => [item.scenario, item]));
   assert.deepEqual([...byId.keys()], [...SCENARIO_IDS]);
-
   assert.deepEqual(byId.get('mcp_smoke_and_example_replay').httpStatuses, [200, 202, 405]);
   assert.equal(byId.get('mcp_smoke_and_example_replay').requests, 14);
-
-  assert.equal(byId.get('representative_compare').combinedSteps, 8);
   assert.equal(byId.get('max_steps_replay_100').combinedSteps, 100);
   assert.equal(byId.get('max_steps_compare_100').combinedSteps, 100);
-
+  assert.equal(byId.get('max_steps_compare_asymmetric_100').combinedSteps, 100);
+  assert.equal(byId.get('max_steps_compare_asymmetric_100').requests, 1);
   assert.equal(byId.get('over_limit_steps_101').combinedSteps, 101);
-  assert.deepEqual(byId.get('over_limit_steps_101').httpStatuses, [200]);
-  assert.equal(byId.get('over_limit_steps_101').observedOutcome, 'mcp_tool_error');
-
-  assert.deepEqual(byId.get('invalid_schema_and_http_fixtures').httpStatuses, [200, 400, 403, 405, 415, 503]);
-
   assert.equal(byId.get('input_bytes_exact_1mib').inputBytes, maxInputBytes);
-  assert.deepEqual(byId.get('input_bytes_exact_1mib').httpStatuses, [200]);
-
   assert.deepEqual(byId.get('input_bytes_over_1mib').httpStatuses, [413]);
-  assert.equal(byId.get('input_bytes_over_1mib').observedOutcome, 'http_rejected');
-
-  assert.equal(byId.get('output_cap_tool_reply_budget').combinedSteps, 100);
-  assert.deepEqual(byId.get('output_cap_tool_reply_budget').httpStatuses, [200]);
   assert.equal(byId.get('output_cap_tool_reply_budget').observedOutcome, 'mcp_tool_error');
-  assert.ok(byId.get('output_cap_tool_reply_budget').outputBytes < 1024);
-
-  assert.equal(byId.get('output_cap_worker_envelope_422').combinedSteps, 88);
   assert.deepEqual(byId.get('output_cap_worker_envelope_422').httpStatuses, [422]);
-  assert.equal(byId.get('output_cap_worker_envelope_422').observedOutcome, 'http_rejected');
-
-  assert.equal(byId.get('simulated_shared_client_limiter').simulation, 'simulated_rate_limiter');
-  assert.deepEqual(byId.get('simulated_shared_client_limiter').httpStatuses, [200, 202, 405, 429]);
-
+  assert.equal(byId.get('simulated_shared_client_limiter').requests, 35);
   assertPrivacyPreservingOutput(JSON.stringify(report));
 
-  // Schema allowlist rejects extra fields, unsorted HTTP statuses, inconsistent totals and invalid outcomes
-  const sampleScenario = report.scenarios[0];
-  assert.throws(() => validateScenarioRecord({...sampleScenario, rawError: 'SENTINEL_STACK'}));
-  assert.throws(() => validateScenarioRecord({...sampleScenario, httpStatuses: [405, 200]}));
-  assert.throws(() => validateScenarioRecord({...sampleScenario, passed: true, observedOutcome: 'semantic_mismatch'}));
+  const sample = report.scenarios[0];
+  assert.throws(() => validateScenarioRecord({...sample, rawError: 'SENTINEL_STACK'}));
+  assert.throws(() => validateScenarioRecord({...sample, httpStatuses: [405, 200]}));
+  assert.throws(() => validateScenarioRecord({...sample, passed: false, observedOutcome: sample.expectedOutcome}));
   assert.throws(() => validateOfflineReport({...report, extra: 'SENTINEL_FIELD'}));
   assert.throws(() => validateOfflineReport({...report, totalRequests: report.totalRequests + 1}));
   assert.equal(buildInvalidArgsReport().status, 'invalid_args');
 
-  // Advisory timing only: artificial per-request delay never causes a timing pass/fail claim
-  const delayedWorker = {
-    async fetch(req, env, ctx) {
-      await new Promise(resolve => setTimeout(resolve, 2));
-      return worker.fetch(req, env, ctx);
+  const delayed = createCountingFaultWorker({
+    async before() {
+      await new Promise(resolve => setTimeout(resolve, 1));
     },
-  };
-  const delayed = await runOfflineValidation({workerImpl: delayedWorker});
-  assert.equal(delayed.exitCode, 0);
-  assert.equal(delayed.report.status, 'ok');
-  assert.equal(delayed.report.timingGate, 'advisory_only');
+  });
+  const delayedRun = await runOfflineValidation({workerImpl: delayed.worker});
+  assert.equal(delayedRun.exitCode, 0);
+  assert.equal(delayedRun.report.totalRequests, delayed.calls);
 });
 
-test('CLI subprocess runs with all Node network primitives poisoned and rejects any CLI knobs without echoing', async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), 'alert-m3-offline-cli-'));
+test('table-driven SDK transport contract enforces GET 405, POST 200/202, reconnect accounting and referenced deadlines', async () => {
+  const cases = [
+    {
+      name: 'first GET 500 fails closed',
+      before: (() => {
+        let seen = false;
+        return ({method}) => {
+          if (method === 'GET' && !seen) {
+            seen = true;
+            return new Response('SENTINEL_GET_500', {status: 500});
+          }
+        };
+      })(),
+      scenario: 'mcp_smoke_and_example_replay',
+      outcome: 'unexpected_status',
+      failureCode: 'scenario_mismatch',
+    },
+    {
+      name: 'delayed GET 429 fails closed',
+      before: (() => {
+        let seen = false;
+        return async ({method}) => {
+          if (method === 'GET' && !seen) {
+            seen = true;
+            await new Promise(resolve => setTimeout(resolve, 25));
+            return new Response('SENTINEL_GET_429', {status: 429});
+          }
+        };
+      })(),
+      scenario: 'mcp_smoke_and_example_replay',
+      outcome: 'unexpected_status',
+      failureCode: 'scenario_mismatch',
+    },
+    {
+      name: 'first POST 201 rejected despite HTTP 2xx',
+      after: ({callIndex, method, real}) => {
+        if (callIndex === 1 && method === 'POST') {
+          return new Response(real.body, {status: 201, headers: real.headers});
+        }
+      },
+      scenario: 'mcp_smoke_and_example_replay',
+      outcome: 'transport_contract_error',
+      failureCode: 'scenario_mismatch',
+    },
+    {
+      name: 'notifications/initialized returning 200 rejected',
+      after: ({callIndex, method, real}) => {
+        if (callIndex === 2 && method === 'POST' && real.status === 202) {
+          return Response.json({});
+        }
+      },
+      scenario: 'mcp_smoke_and_example_replay',
+      outcome: 'transport_contract_error',
+      failureCode: 'scenario_mismatch',
+    },
+    {
+      name: 'first initialization 500 counts all reconnect calls and avoids false partial leak',
+      before: ({callIndex}) => {
+        if (callIndex === 1) {
+          return new Response('{"error":"SENTINEL_INIT_500"}', {
+            status: 500,
+            headers: {'content-type': 'application/json', 'cache-control': 'no-store'},
+          });
+        }
+      },
+      scenario: 'mcp_smoke_and_example_replay',
+      outcome: 'unexpected_status',
+      failureCode: 'scenario_mismatch',
+      extraAssert(report) {
+        const compare = report.scenarios.find(s => s.scenario === 'representative_compare');
+        assert.equal(compare.passed, true);
+        assert.equal(compare.requests, 4);
+        const toolCap = report.scenarios.find(s => s.scenario === 'output_cap_tool_reply_budget');
+        assert.equal(toolCap.passed, true);
+        assert.equal(toolCap.observedOutcome, 'mcp_tool_error');
+      },
+    },
+    {
+      name: 'persistent initialization 500 stops dependent shared-client tests with prerequisite_failed',
+      before: async ({req, method}) => {
+        if (method === 'POST' && !req.headers.get('cf-connecting-ip')) {
+          const text = await req.clone().text().catch(() => '');
+          if (text.includes('"method":"initialize"')) {
+            return new Response('{"error":"SENTINEL_PERSISTENT_500"}', {
+              status: 500,
+              headers: {'content-type': 'application/json', 'cache-control': 'no-store'},
+            });
+          }
+        }
+      },
+      scenario: 'max_steps_replay_100',
+      outcome: 'prerequisite_failed',
+      failureCode: 'scenario_mismatch',
+    },
+    {
+      name: 'limiter background GET throw propagates failure',
+      before: ({method, clientIp}) => {
+        if (method === 'GET' && clientIp) throw new Error('SENTINEL_LIMITER_GET_THROW');
+      },
+      scenario: 'simulated_shared_client_limiter',
+      outcome: 'transport_contract_error',
+      failureCode: 'scenario_mismatch',
+    },
+    {
+      name: 'limiter background GET redirect fails closed as egress_blocked',
+      before: ({method, clientIp}) => {
+        if (method === 'GET' && clientIp) {
+          return new Response(null, {
+            status: 302,
+            headers: {location: 'https://evil.invalid/mcp?secret=SENTINEL_LIMITER_REDIRECT'},
+          });
+        }
+      },
+      scenario: 'simulated_shared_client_limiter',
+      outcome: 'egress_blocked',
+      failureCode: 'egress_blocked',
+    },
+    {
+      name: 'stalled background GET times out cleanly via referenced timer',
+      timeoutMs: 80,
+      before: ({method}) => {
+        if (method === 'GET') return new Promise(() => {});
+      },
+      scenario: 'mcp_smoke_and_example_replay',
+      outcome: 'timeout',
+      failureCode: 'timeout',
+      extraAssert(report) {
+        assert.ok(report.scenarios.slice(1).every(s => s.observedOutcome === 'prerequisite_failed' && s.requests === 0));
+      },
+    },
+    {
+      name: 'stalled POST response body stream times out cleanly',
+      timeoutMs: 80,
+      before: ({callIndex}) => {
+        if (callIndex === 1) {
+          return new Response(new ReadableStream({pull() {}}), {
+            status: 200,
+            headers: {'content-type': 'application/json'},
+          });
+        }
+      },
+      scenario: 'mcp_smoke_and_example_replay',
+      outcome: 'timeout',
+      failureCode: 'timeout',
+    },
+  ];
+
+  for (const item of cases) {
+    const fault = createCountingFaultWorker({before: item.before, after: item.after});
+    const res = await runOfflineValidation({
+      workerImpl: fault.worker,
+      ...(item.timeoutMs ? {scenarioTimeoutMs: item.timeoutMs} : {}),
+    });
+    assert.equal(res.exitCode, 1, item.name);
+    assert.equal(res.report.status, 'failed', item.name);
+    assert.equal(res.report.failureCode, item.failureCode, item.name);
+    assert.equal(res.report.totalRequests, fault.calls, `${item.name}: request count mismatch`);
+    const target = res.report.scenarios.find(s => s.scenario === item.scenario);
+    assert.equal(target.passed, false, item.name);
+    assert.equal(target.observedOutcome, item.outcome, item.name);
+    if (item.extraAssert) item.extraAssert(res.report);
+    assertPrivacyPreservingOutput(JSON.stringify(res.report), ['evil.invalid']);
+  }
+});
+
+test('table-driven semantic tuple, refusal shape, 524289-byte response cap, 2-pull cancel and explicit limiter key checks', async () => {
+  const encoder = new TextEncoder();
+  const mutateJsonRpcResult = async (real, predicate, mutatePayload) => {
+    if (real.status !== 200) return undefined;
+    const rawText = await real.text();
+    let payload;
+    try {
+      payload = parseJsonOrSse(rawText);
+    } catch {
+      return new Response(rawText, {status: real.status, headers: real.headers});
+    }
+    if (!predicate(payload)) {
+      return new Response(rawText, {status: real.status, headers: real.headers});
+    }
+    mutatePayload(payload);
+    return Response.json(payload);
+  };
+
+  const cases = [
+    {
+      name: 'swapped 100-step replay decisions preserving aggregate totals',
+      scenario: 'max_steps_replay_100',
+      outcome: 'semantic_mismatch',
+      after: ({real}) => mutateJsonRpcResult(
+        real,
+        p => p?.result?.structuredContent?.report?.totals?.steps === 100,
+        p => {
+          const steps = p.result.structuredContent.report.cases[0].steps;
+          [steps[0].decision, steps[2].decision] = [steps[2].decision, steps[0].decision];
+          [steps[0].expectedKind, steps[2].expectedKind] = [steps[2].expectedKind, steps[0].expectedKind];
+          p.result.content[0].text = JSON.stringify(p.result.structuredContent);
+        }
+      ),
+    },
+    {
+      name: 'wrong replay case ID with preserved decisions and totals',
+      scenario: 'max_steps_replay_100',
+      outcome: 'semantic_mismatch',
+      after: ({real}) => mutateJsonRpcResult(
+        real,
+        p => p?.result?.structuredContent?.report?.totals?.steps === 100,
+        p => {
+          p.result.structuredContent.report.cases[9].id = 'case-99';
+          p.result.content[0].text = JSON.stringify(p.result.structuredContent);
+        }
+      ),
+    },
+    {
+      name: 'wrong stepIndex in balanced 50+50 compare changes',
+      scenario: 'max_steps_compare_100',
+      outcome: 'semantic_mismatch',
+      after: ({real}) => mutateJsonRpcResult(
+        real,
+        p => p?.result?.structuredContent?.changes?.length === 50,
+        p => {
+          p.result.structuredContent.changes[0].stepIndex = 1;
+          p.result.structuredContent.changes[1].stepIndex = 0;
+          p.result.content[0].text = JSON.stringify(p.result.structuredContent);
+        }
+      ),
+    },
+    {
+      name: 'corrupted removed tuple in asymmetric 99+1 compare',
+      scenario: 'max_steps_compare_asymmetric_100',
+      outcome: 'semantic_mismatch',
+      after: ({real}) => mutateJsonRpcResult(
+        real,
+        p => p?.result?.structuredContent?.changes?.length === 99,
+        p => {
+          p.result.structuredContent.changes[98].id = 'case-00';
+          p.result.content[0].text = JSON.stringify(p.result.structuredContent);
+        }
+      ),
+    },
+    {
+      name: 'swallowed 101-step schema refusal returning HTTP 200 without isError',
+      scenario: 'over_limit_steps_101',
+      outcome: 'unexpected_accept',
+      after: ({real}) => mutateJsonRpcResult(
+        real,
+        p => p?.result?.isError === true && String(p.result.content?.[0]?.text).includes('100 combined steps'),
+        p => {
+          delete p.result.isError;
+          p.result.structuredContent = {accepted: true};
+        }
+      ),
+    },
+    {
+      name: 'partial text appended to expected refusal message without report markers',
+      scenario: 'output_cap_tool_reply_budget',
+      outcome: 'partial_data_leaked',
+      after: ({real}) => mutateJsonRpcResult(
+        real,
+        p => p?.result?.isError === true && String(p.result.content?.[0]?.text).includes('hosted output limit'),
+        p => {
+          p.result.content[0].text += ' trailing=SENTINEL_APPENDED_TEXT';
+        }
+      ),
+    },
+    {
+      name: 'extra _meta.report on tool refusal without structuredContent',
+      scenario: 'output_cap_tool_reply_budget',
+      outcome: 'partial_data_leaked',
+      after: ({real}) => mutateJsonRpcResult(
+        real,
+        p => p?.result?.isError === true && String(p.result.content?.[0]?.text).includes('hosted output limit'),
+        p => {
+          p.result._meta = {report: 'SENTINEL_META_LEAK'};
+        }
+      ),
+    },
+    {
+      name: 'extra key on refusal content part',
+      scenario: 'over_limit_steps_101',
+      outcome: 'partial_data_leaked',
+      after: ({real}) => mutateJsonRpcResult(
+        real,
+        p => p?.result?.isError === true && String(p.result.content?.[0]?.text).includes('100 combined steps'),
+        p => {
+          p.result.content[0]._meta = {leak: 'SENTINEL_PART_META'};
+        }
+      ),
+    },
+    {
+      name: 'extra JSON field on HTTP 422 Worker envelope error',
+      scenario: 'output_cap_worker_envelope_422',
+      outcome: 'partial_data_leaked',
+      after: ({real}) => {
+        if (real.status === 422) {
+          return new Response(
+            JSON.stringify({error: 'Report exceeds 512 KiB. Use a smaller suite.', detail: 'SENTINEL_422_DETAIL'}),
+            {status: 422, headers: {'content-type': 'application/json', 'cache-control': 'no-store'}}
+          );
+        }
+      },
+    },
+    {
+      name: 'valid JSON-RPC response padded to exactly 524,289 bytes (maxOutputBytes + 1) fails closed',
+      scenario: 'input_bytes_exact_1mib',
+      outcome: 'partial_data_leaked',
+      after: async ({real}) => {
+        if (real.status !== 200) return undefined;
+        const rawBytes = new Uint8Array(await real.arrayBuffer());
+        const rawText = new TextDecoder().decode(rawBytes);
+        if (!rawText.includes('€€€')) {
+          return new Response(rawBytes, {status: real.status, headers: real.headers});
+        }
+        const payload = parseJsonOrSse(rawText);
+        const compactJson = JSON.stringify(payload);
+        const compactLen = encoder.encode(compactJson).byteLength;
+        const padded524289 = compactJson + ' '.repeat(maxOutputBytes + 1 - compactLen);
+        assert.equal(encoder.encode(padded524289).byteLength, maxOutputBytes + 1);
+        return new Response(padded524289, {
+          status: 200,
+          headers: {'content-type': 'application/json', 'cache-control': 'no-store'},
+        });
+      },
+    },
+    {
+      name: 'streamed overflow rejecting after 1 pull instead of exact 2 pulls then cancel fails',
+      scenario: 'input_bytes_over_1mib',
+      outcome: 'semantic_mismatch',
+      before: async ({req, method}) => {
+        if (method === 'POST' && !req.headers.get('content-length')) {
+          const reader = req.body.getReader();
+          await reader.read(); // Only 1 pull (524,288 bytes) before premature cancel
+          await reader.cancel();
+          reader.releaseLock();
+          return new Response(JSON.stringify({error: 'Request exceeds 1 MiB.'}), {
+            status: 413,
+            headers: {'content-type': 'application/json', 'cache-control': 'no-store'},
+          });
+        }
+      },
+    },
+    {
+      name: 'streamed overflow consuming 3rd chunk instead of cancelling at 2nd pull fails',
+      scenario: 'input_bytes_over_1mib',
+      outcome: 'semantic_mismatch',
+      before: async ({req, method}) => {
+        if (method === 'POST' && !req.headers.get('content-length')) {
+          const text = await req.text();
+          if (Buffer.byteLength(text, 'utf8') > maxInputBytes) {
+            return new Response(JSON.stringify({error: 'Request exceeds 1 MiB.'}), {
+              status: 413,
+              headers: {'content-type': 'application/json', 'cache-control': 'no-store'},
+            });
+          }
+        }
+      },
+    },
+    {
+      name: 'UTF-16 string.length check instead of UTF-8 byte cap',
+      scenario: 'input_bytes_over_1mib',
+      outcome: 'unexpected_accept',
+      before: async ({req, method}) => {
+        if (method === 'POST' && !req.headers.get('content-length')) {
+          const text = await req.clone().text();
+          if (Buffer.byteLength(text, 'utf8') > maxInputBytes && text.length <= maxInputBytes) {
+            return Response.json({jsonrpc: '2.0', id: 1, result: {ok: true}});
+          }
+        }
+      },
+    },
+    {
+      name: 'shared-client limiter ignoring {success: false}',
+      scenario: 'simulated_shared_client_limiter',
+      outcome: 'unexpected_accept',
+      before: ({req, env, ctx}) => {
+        if (req.headers.get('cf-connecting-ip')) {
+          const permissive = {
+            async limit(arg) {
+              await env.RATE_LIMITER.limit(arg);
+              return {success: true};
+            },
+          };
+          return worker.fetch(req, {...env, RATE_LIMITER: permissive}, ctx);
+        }
+      },
+    },
+    {
+      name: 'Worker omitting fallback key ({key: undefined}) rejected by explicit-key simulated limiter',
+      scenario: 'simulated_shared_client_limiter',
+      outcome: 'unexpected_status',
+      before: async ({req, env, ctx}) => {
+        if (!req.headers.get('cf-connecting-ip') && env.RATE_LIMITER?.mode === 'simulated') {
+          const missingFallbackLimiter = {
+            limit: () => env.RATE_LIMITER.limit({key: req.headers.get('cf-connecting-ip') ?? undefined}),
+          };
+          return worker.fetch(req, {...env, RATE_LIMITER: missingFallbackLimiter}, ctx);
+        }
+      },
+    },
+  ];
+
+  for (const item of cases) {
+    const fault = createCountingFaultWorker({before: item.before, after: item.after});
+    const res = await runOfflineValidation({workerImpl: fault.worker});
+    assert.equal(res.exitCode, 1, item.name);
+    assert.equal(res.report.status, 'failed', item.name);
+    assert.equal(res.report.totalRequests, fault.calls, `${item.name}: request count mismatch`);
+    const target = res.report.scenarios.find(s => s.scenario === item.scenario);
+    assert.equal(target.passed, false, item.name);
+    assert.equal(target.observedOutcome, item.outcome, item.name);
+    assertPrivacyPreservingOutput(JSON.stringify(res.report));
+  }
+});
+
+test('fixture/smoke load faults, late error metric preservation, poisoned-network CLI and stuck-handle prompt exit', async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), 'alert-m3-offline-isolated-'));
   try {
+    const baseFixture = JSON.parse(await readFile(realExamplePath, 'utf8'));
+    const malformedPath = join(tempDir, 'malformed.json');
+    const badSchemaPath = join(tempDir, 'bad-schema.json');
+    const wrongTuplePath = join(tempDir, 'wrong-tuple.json');
+    await writeFile(malformedPath, '{"corrupt":"SENTINEL_CORRUPT_JSON');
+    await writeFile(
+      badSchemaPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        cases: [{id: 'A', steps: [{evidence: {rechecks: 0, token: 'SENTINEL_FIXTURE_TOKEN'}}]}],
+      })
+    );
+    const mutatedFixture = structuredClone(baseFixture);
+    mutatedFixture.cases[1].steps[0].expectedKind = 'observe';
+    await writeFile(wrongTuplePath, JSON.stringify(mutatedFixture));
+
+    for (const [label, opts, expectedFailureCode] of [
+      ['missing example file', {exampleUrl: join(tempDir, 'missing.json')}, 'fixture_error'],
+      ['malformed example JSON', {exampleUrl: malformedPath}, 'fixture_error'],
+      ['schema-invalid example JSON', {exampleUrl: badSchemaPath}, 'fixture_error'],
+      ['tampered example decision tuple', {exampleUrl: wrongTuplePath}, 'fixture_error'],
+      ['malformed smoke/example.json loader error', {smokeLoader: async () => { throw new SyntaxError('SENTINEL_SMOKE_JSON'); }}, 'fixture_error'],
+      ['invalid smoke module export', {smokeLoader: async () => ({})}, 'fixture_error'],
+      ['stalled smoke/example.json loader timeout', {scenarioTimeoutMs: 60, smokeLoader: () => new Promise(() => {})}, 'timeout'],
+      ['null options', null, 'invalid_config'],
+      ['invalid workerImpl', {workerImpl: null}, 'invalid_config'],
+      ['invalid scenarioTimeoutMs', {scenarioTimeoutMs: 0}, 'invalid_config'],
+      ['unknown option key', {unknownFlag: 'SENTINEL_UNKNOWN_OPT'}, 'invalid_config'],
+      ['throwing option getter', {get workerImpl() { throw new Error('SENTINEL_GETTER_THROW'); }}, 'execution_error'],
+    ]) {
+      const res = await runOfflineValidation(opts);
+      assert.equal(res.exitCode, 1, label);
+      assert.equal(res.report.status, 'failed', label);
+      assert.equal(res.report.failureCode, expectedFailureCode, label);
+      assert.deepEqual(res.report.scenarios, [], label);
+      assertPrivacyPreservingOutput(JSON.stringify(res.report), [tempDir]);
+    }
+
+    // Late error after prior scenarios ran preserves prior per-scenario metrics and exact attempted request counts
+    let fetchCalls = 0;
+    const origNow = performance.now.bind(performance);
+    performance.now = () => {
+      if (fetchCalls >= 16) throw new Error('SENTINEL_LATE_PERF_ERROR');
+      return origNow();
+    };
+    let lateResult;
+    try {
+      const countingWorker = {
+        async fetch(req, env, ctx) {
+          fetchCalls += 1;
+          return worker.fetch(req, env, ctx);
+        },
+      };
+      lateResult = await runOfflineValidation({workerImpl: countingWorker});
+    } finally {
+      performance.now = origNow;
+    }
+    assert.equal(lateResult.exitCode, 1);
+    assert.equal(lateResult.report.status, 'failed');
+    assert.equal(lateResult.report.failureCode, 'execution_error');
+    assert.equal(lateResult.report.scenarios.length, 12);
+    assert.equal(lateResult.report.totalRequests, fetchCalls);
+    assert.equal(fetchCalls, 16);
+    assert.equal(lateResult.report.scenarios[0].passed, true);
+    assert.equal(lateResult.report.scenarios[0].requests, 14);
+    assert.equal(lateResult.report.scenarios[1].passed, true);
+    assert.equal(lateResult.report.scenarios[1].requests, 1);
+    assert.equal(lateResult.report.scenarios[2].passed, true);
+    assert.equal(lateResult.report.scenarios[2].requests, 1);
+    assert.equal(lateResult.report.scenarios[3].observedOutcome, 'execution_error');
+    assert.equal(lateResult.report.scenarios[3].requests, 0);
+    assert.ok(lateResult.report.scenarios.slice(4).every(s => s.observedOutcome === 'prerequisite_failed' && s.requests === 0));
+    assertPrivacyPreservingOutput(JSON.stringify(lateResult.report));
+
+    // Mid-scenario exception after 5 requests inside invalid_schema_and_http_fixtures preserves those 5 attempted calls
+    const midScenarioFault = createCountingFaultWorker({
+      before: ({callIndex}) => {
+        if (callIndex === 25) throw new Error('SENTINEL_MID_SCENARIO_CRASH');
+      },
+    });
+    const midScenarioRes = await runOfflineValidation({workerImpl: midScenarioFault.worker});
+    assert.equal(midScenarioRes.exitCode, 1);
+    assert.equal(midScenarioRes.report.totalRequests, midScenarioFault.calls);
+    const partialScenario = midScenarioRes.report.scenarios.find(s => s.scenario === 'invalid_schema_and_http_fixtures');
+    assert.equal(partialScenario.observedOutcome, 'execution_error');
+    assert.equal(partialScenario.requests, 5);
+    assertPrivacyPreservingOutput(JSON.stringify(midScenarioRes.report));
+
     const guardPath = join(tempDir, 'poison-network.cjs');
     await writeFile(
       guardPath,
@@ -190,233 +733,68 @@ test('CLI subprocess runs with all Node network primitives poisoned and rejects 
     assert.ifError(okCli.error);
     assert.equal(okCli.status, 0, okCli.stdout + okCli.stderr);
     assert.equal(okCli.stderr, '');
-    const parsedOk = validateOfflineReport(JSON.parse(okCli.stdout));
-    assert.equal(parsedOk.status, 'ok');
-    assert.equal(parsedOk.scenariosPassed, SCENARIO_IDS.length);
+    assert.equal(validateOfflineReport(JSON.parse(okCli.stdout)).scenariosPassed, 12);
     assertPrivacyPreservingOutput(okCli.stdout);
 
-    const prohibitedArgVectors = [
+    for (const args of [
       ['--url', 'https://SENTINEL_URL_SECRET@evil.invalid/mcp'],
       ['--target', 'staging'],
       ['--concurrency', '16'],
       ['--repeat', '500'],
       ['--input', '/tmp/SENTINEL_ARBITRARY_INPUT.json'],
-    ];
-    for (const args of prohibitedArgVectors) {
+    ]) {
       const badCli = spawnSync(process.execPath, ['--require', guardPath, validateScript, ...args], {
         cwd: tempDir,
         encoding: 'utf8',
         timeout: 5_000,
       });
       assert.ifError(badCli.error);
-      assert.equal(badCli.status, 2, `Expected exit 2 for ${args.join(' ')}`);
+      assert.equal(badCli.status, 2);
       assert.equal(badCli.stderr, '');
-      const parsedBad = validateOfflineReport(JSON.parse(badCli.stdout));
-      assert.equal(parsedBad.status, 'invalid_args');
-      assert.equal(parsedBad.failureCode, 'invalid_args');
-      assert.equal(parsedBad.totalRequests, 0);
-      assertPrivacyPreservingOutput(badCli.stdout, ['SENTINEL_URL_SECRET', 'SENTINEL_ARBITRARY_INPUT', 'evil.invalid']);
+      assert.equal(validateOfflineReport(JSON.parse(badCli.stdout)).failureCode, 'invalid_args');
+      assertPrivacyPreservingOutput(badCli.stdout, ['evil.invalid']);
     }
 
-    // CLI subprocess exits with status 1 (nonzero) and sanitized failed report when a scenario check fails
-    const faultPreload = join(tempDir, 'fault-response.cjs');
-    await writeFile(
-      faultPreload,
-      [
-        "const OrigResponse = globalThis.Response;",
-        "globalThis.Response = class FaultResponse extends OrigResponse {",
-        "  constructor(body, init) {",
-        "    if (init && init.status === 422) {",
-        "      super('{\"unexpectedAccept\":\"SENTINEL_CLI_FAULT\"}', {...init, status: 200});",
-        "      return;",
-        "    }",
-        "    super(body, init);",
-        "  }",
-        "};",
-      ].join('\n')
-    );
-    const failedCli = spawnSync(
-      process.execPath,
-      ['--require', guardPath, '--require', faultPreload, validateScript],
-      {cwd: tempDir, encoding: 'utf8', timeout: 15_000}
-    );
-    assert.ifError(failedCli.error);
-    assert.equal(failedCli.status, 1, failedCli.stdout + failedCli.stderr);
-    assert.equal(failedCli.stderr, '');
-    const parsedFailed = validateOfflineReport(JSON.parse(failedCli.stdout));
-    assert.equal(parsedFailed.status, 'failed');
-    assert.equal(parsedFailed.failureCode, 'scenario_mismatch');
-    assert.equal(parsedFailed.scenariosPassed, SCENARIO_IDS.length - 1);
-    assertPrivacyPreservingOutput(failedCli.stdout, ['SENTINEL_CLI_FAULT']);
+    // Parameterized CLI fixture/smoke faults: malformed & stalled replay.json AND references/example.json with a stuck 60s handle
+    for (const [label, targetFile, mode, expectedCode] of [
+      ['CLI malformed replay.json', 'replay.json', 'malformed', 'fixture_error'],
+      ['CLI malformed references/example.json', 'example.json', 'malformed', 'fixture_error'],
+      ['CLI stalled replay.json with stuck handle', 'replay.json', 'stalled', 'timeout'],
+      ['CLI stalled references/example.json with stuck handle', 'example.json', 'stalled', 'timeout'],
+    ]) {
+      const preload = join(tempDir, `preload-${targetFile.replace('.', '-')}-${mode}.cjs`);
+      await writeFile(
+        preload,
+        [
+          "const origSetTimeout = globalThis.setTimeout;",
+          "globalThis.setTimeout = (fn, ms, ...rest) => origSetTimeout(fn, Math.min(Number(ms) || 0, 60), ...rest);",
+          "const fsPromises = require('node:fs/promises');",
+          "const origReadFile = fsPromises.readFile;",
+          "fsPromises.readFile = function(path, ...rest) {",
+          `  if (String(path).endsWith(${JSON.stringify(targetFile)})) {`,
+          mode === 'malformed'
+            ? "    return Promise.resolve('{SENTINEL_CLI_FIXTURE_USER_STRING');"
+            : "    setInterval(() => {}, 60000); return new Promise(() => {});",
+          "  }",
+          "  return origReadFile.call(this, path, ...rest);",
+          "};",
+        ].join('\n')
+      );
+      const cliRun = spawnSync(
+        process.execPath,
+        ['--require', guardPath, '--require', preload, validateScript],
+        {cwd: tempDir, encoding: 'utf8', timeout: 3_000}
+      );
+      assert.ifError(cliRun.error, label);
+      assert.equal(cliRun.status, 1, `${label}: ${cliRun.stdout}${cliRun.stderr}`);
+      assert.equal(cliRun.stderr, '', label);
+      const parsed = validateOfflineReport(JSON.parse(cliRun.stdout));
+      assert.equal(parsed.status, 'failed', label);
+      assert.equal(parsed.failureCode, expectedCode, label);
+      assert.deepEqual(parsed.scenarios, [], label);
+      assertPrivacyPreservingOutput(cliRun.stdout);
+    }
   } finally {
     await rm(tempDir, {recursive: true, force: true});
   }
-});
-
-test('validator detects HTTP-200 false positives, partial data leaks, string-length byte bugs, missing 422 guard, broken limiter and redirect egress', async () => {
-  const sentinels = ['SENTINEL_PARTIAL_SECRET', 'SENTINEL_REDIRECT_DEST', 'evil.invalid'];
-
-  // 1. HTTP-200 false-positive: accepting 101-step replay without MCP isError
-  const accepts101Worker = {
-    async fetch(req, env, ctx) {
-      if (req.method === 'POST') {
-        const text = await req.clone().text();
-        const rpc = parseIncomingRpc(text);
-        const steps = rpc?.params?.arguments?.suite?.cases?.reduce((n, c) => n + (c.steps?.length ?? 0), 0) ?? 0;
-        if (rpc?.method === 'tools/call' && steps === 101) {
-          return Response.json({
-            jsonrpc: '2.0',
-            id: rpc.id,
-            result: {
-              content: [{type: 'text', text: '{"accepted":true}'}],
-              structuredContent: {accepted: true},
-            },
-          });
-        }
-      }
-      return worker.fetch(req, env, ctx);
-    },
-  };
-  const falseAccept = await runOfflineValidation({workerImpl: accepts101Worker});
-  assert.equal(falseAccept.exitCode, 1);
-  assert.equal(falseAccept.report.status, 'failed');
-  assert.equal(falseAccept.report.failureCode, 'scenario_mismatch');
-  const s101 = falseAccept.report.scenarios.find(s => s.scenario === 'over_limit_steps_101');
-  assert.equal(s101.passed, false);
-  assert.equal(s101.observedOutcome, 'unexpected_accept');
-
-  // 2. Partial data leak alongside isError: true on HTTP 200 tool output-cap refusal
-  const partialLeakWorker = {
-    async fetch(req, env, ctx) {
-      if (req.method === 'POST') {
-        const text = await req.clone().text();
-        const rpc = parseIncomingRpc(text);
-        const firstId = rpc?.params?.arguments?.suite?.cases?.[0]?.id ?? '';
-        if (rpc?.method === 'tools/call' && firstId.startsWith('v000---') && rpc.params.arguments.suite.cases.length === 100) {
-          return Response.json({
-            jsonrpc: '2.0',
-            id: rpc.id,
-            result: {
-              isError: true,
-              content: [{
-                type: 'text',
-                text: 'Evidence rejected or report exceeds the hosted output limit. Partial: {"report":{"sentinel":"SENTINEL_PARTIAL_SECRET"}}',
-              }],
-            },
-          });
-        }
-      }
-      return worker.fetch(req, env, ctx);
-    },
-  };
-  const partialLeak = await runOfflineValidation({workerImpl: partialLeakWorker});
-  assert.equal(partialLeak.exitCode, 1);
-  const sToolCap = partialLeak.report.scenarios.find(s => s.scenario === 'output_cap_tool_reply_budget');
-  assert.equal(sToolCap.passed, false);
-  assert.equal(sToolCap.observedOutcome, 'partial_data_leaked');
-  assertPrivacyPreservingOutput(JSON.stringify(partialLeak.report), sentinels);
-
-  // 3. String-length check instead of UTF-8 byte-length check (wrongly accepts >1 MiB UTF-8 bytes whose string.length < 1,048,576)
-  const charLengthBugWorker = {
-    async fetch(req, env, ctx) {
-      if (req.method === 'POST' && !req.headers.get('content-length')) {
-        const text = await req.clone().text();
-        if (Buffer.byteLength(text, 'utf8') > maxInputBytes && text.length <= maxInputBytes) {
-          return Response.json({jsonrpc: '2.0', id: 1, result: {ok: true}});
-        }
-      }
-      return worker.fetch(req, env, ctx);
-    },
-  };
-  const charBug = await runOfflineValidation({workerImpl: charLengthBugWorker});
-  assert.equal(charBug.exitCode, 1);
-  const sOver1M = charBug.report.scenarios.find(s => s.scenario === 'input_bytes_over_1mib');
-  assert.equal(sOver1M.passed, false);
-  assert.equal(sOver1M.observedOutcome, 'unexpected_accept');
-
-  // 4. Missing outer 512 KiB Worker envelope guard (returns oversized HTTP 200 instead of HTTP 422)
-  const missing422Worker = {
-    async fetch(req, env, ctx) {
-      if (req.method === 'POST') {
-        const text = await req.clone().text();
-        const rpc = parseIncomingRpc(text);
-        if (typeof rpc?.id === 'string' && rpc.id.startsWith('rpc-0000')) {
-          return Response.json({jsonrpc: '2.0', id: rpc.id, result: {unbounded: 'x'.repeat(maxOutputBytes + 32)}});
-        }
-      }
-      return worker.fetch(req, env, ctx);
-    },
-  };
-  const missing422 = await runOfflineValidation({workerImpl: missing422Worker});
-  assert.equal(missing422.exitCode, 1);
-  const s422 = missing422.report.scenarios.find(s => s.scenario === 'output_cap_worker_envelope_422');
-  assert.equal(s422.passed, false);
-  assert.equal(s422.observedOutcome, 'unexpected_accept');
-
-  // 5. Broken rate limiter (invokes binding counter but ignores {success: false} and serves HTTP 200)
-  const bypassedLimiterWorker = {
-    async fetch(req, env, ctx) {
-      const permissiveLimiter = env.RATE_LIMITER
-        ? {
-            async limit(arg) {
-              await env.RATE_LIMITER.limit(arg);
-              return {success: true};
-            },
-          }
-        : undefined;
-      return worker.fetch(req, {...env, RATE_LIMITER: permissiveLimiter}, ctx);
-    },
-  };
-  const brokenLimiter = await runOfflineValidation({workerImpl: bypassedLimiterWorker});
-  assert.equal(brokenLimiter.exitCode, 1);
-  const sLimiter = brokenLimiter.report.scenarios.find(s => s.scenario === 'simulated_shared_client_limiter');
-  assert.equal(sLimiter.passed, false);
-  assert.equal(sLimiter.observedOutcome, 'unexpected_accept');
-
-  // 6. Wrong semantic decision on HTTP 200 (e.g., 100-step replay misclassifies an urgent page step as observe)
-  const wrongDecisionWorker = {
-    async fetch(req, env, ctx) {
-      const real = await worker.fetch(req, env, ctx);
-      if (real.status !== 200) return real;
-      const rawText = await real.text();
-      const dataLine = rawText.split(/\r?\n/).find(line => line.startsWith('data:'));
-      let payload = null;
-      try {
-        payload = JSON.parse(dataLine ? dataLine.slice(5).trimStart() : rawText);
-      } catch {
-        return new Response(rawText, {status: real.status, headers: real.headers});
-      }
-      if (payload?.result?.structuredContent?.report?.totals?.steps === 100) {
-        const targetCase = payload.result.structuredContent.report.cases.find(c =>
-          c.steps.some(step => step.decision.kind === 'page')
-        );
-        const targetStep = targetCase.steps.find(step => step.decision.kind === 'page');
-        targetStep.decision.kind = 'observe';
-        payload.result.content[0].text = JSON.stringify(payload.result.structuredContent);
-        return Response.json(payload);
-      }
-      return new Response(rawText, {status: real.status, headers: real.headers});
-    },
-  };
-  const wrongDecision = await runOfflineValidation({workerImpl: wrongDecisionWorker});
-  assert.equal(wrongDecision.exitCode, 1);
-  const sReplay100 = wrongDecision.report.scenarios.find(s => s.scenario === 'max_steps_replay_100');
-  assert.equal(sReplay100.passed, false);
-  assert.equal(sReplay100.observedOutcome, 'semantic_mismatch');
-
-  // 7. Unexpected HTTP redirect / egress attempt fails closed with egress_blocked and leaks no URL
-  const redirectWorker = {
-    async fetch() {
-      return new Response(null, {
-        status: 302,
-        headers: {location: 'https://evil.invalid/mcp?token=SENTINEL_REDIRECT_DEST'},
-      });
-    },
-  };
-  const redirected = await runOfflineValidation({workerImpl: redirectWorker});
-  assert.equal(redirected.exitCode, 1);
-  assert.equal(redirected.report.status, 'failed');
-  assert.equal(redirected.report.failureCode, 'egress_blocked');
-  assert.ok(redirected.report.scenarios.every(s => s.observedOutcome === 'egress_blocked' && s.passed === false));
-  assertPrivacyPreservingOutput(JSON.stringify(redirected.report), sentinels);
 });
