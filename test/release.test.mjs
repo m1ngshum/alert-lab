@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {releaseMetadata,reserveRelease,publishRelease,verifyRelease} from '../scripts/release-guard.mjs';
+import {releaseMetadata,reserveRelease,guardRegistryWrite,publishRelease,verifyRelease} from '../scripts/release-guard.mjs';
 const env={GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REPOSITORY:'m1ngshum/alert-lab',GITHUB_REF:'refs/heads/main',GITHUB_SHA:'a'.repeat(40),GH_TOKEN:'synthetic-token',GITHUB_ACTOR:'m1ngshum'};
 const version='2.12.34',tag='v'+version;
 const metadata={version,tag,notes:`# Alert Lab ${tag}\n\nChanges`};
@@ -126,6 +126,7 @@ function registry() {
       return Response.json({},{status:201});
     }
     assert.equal(hostname,'api.github.com');
+    if(pathname===prefix+'/git/ref/heads/main')return Response.json({ref:'refs/heads/main',object:{type:'commit',sha:env.GITHUB_SHA}});
     if(pathname===prefix+'/git/ref/tags/'+tag)return release.draft?new Response(null,{status:404}):Response.json(ref);
     if(pathname===prefix+'/releases/tags/'+tag)return Response.json(release);
     assert.equal(pathname,prefix+'/releases/123');
@@ -171,4 +172,57 @@ test('publication refuses reused or changed drafts and failed uploads',async()=>
   const r=registry();
   await assert.rejects(()=>publishRelease(inputs,metadata,(url,opts)=>opts.method==='POST'?new Response(null,{status:422}):r.fetch(url,opts),file),/upload failed/);
   assert.equal(r.release.draft,true);
+});
+
+const refFailures=[
+  ['/git/ref/heads/main',()=>Response.json({ref:'refs/heads/main',object:{type:'commit',sha:'b'.repeat(40)}}),/no longer main/],
+  ['/git/ref/heads/main',()=>new Response(null,{status:503}),/Cannot read/],
+  ['/git/ref/tags/'+tag,()=>Response.json({object:{sha:env.GITHUB_SHA}}),/Tag unavailable/],
+  ['/git/ref/tags/'+tag,()=>new Response(null,{status:403}),/Tag unavailable/]
+];
+function race(fetch,when,[path,response]) {
+  return (url,options)=>when()&&url.endsWith(path)?response():fetch(url,options);
+}
+
+test('late ref changes after preflight block reservation, and after reservation block handoff to registry',async()=>{
+  for(const writes of [0,1])for(const failure of refFailures){
+    const m=mock();
+    const fetch=race(m.fetch,()=>m.manifests.length===4&&m.writes===writes,failure);
+    await assert.rejects(()=>reserveRelease(env,metadata,fetch),failure[2]);
+    assert.equal(m.writes,writes);
+  }
+});
+
+test('late ref changes stop the next upload or final publication',async()=>{
+  for(const writes of [0,1,12])for(const failure of refFailures){
+    const r=registry();
+    const fetch=race(r.fetch,()=>r.writes.length===writes,failure);
+    await assert.rejects(()=>publishRelease(inputs,metadata,fetch,file),failure[2]);
+    assert.equal(r.writes.length,writes);
+    assert.equal(r.release.draft,true);
+  }
+});
+
+test('registry writes require the reserved empty draft, current refs and unused destination',async()=>{
+  const image=`https://ghcr.io/v2/${env.GITHUB_REPOSITORY}/manifests/${version}`;
+  for(const [target,url] of Object.entries({
+    amd64:image+'-amd64',arm64:image+'-arm64',index:image,
+    chart:`https://ghcr.io/v2/m1ngshum/charts/alert-lab/manifests/${version}`,attestation:null
+  })){
+    const m=mock(),r=registry();
+    const fetch=(url,options)=>url.startsWith('https://ghcr.io/')?m.fetch(url,options):r.fetch(url,options);
+    await guardRegistryWrite(inputs,metadata,target,fetch);
+    assert.deepEqual(m.manifests,url?[url]:[]);
+    for(const failure of refFailures){
+      await assert.rejects(()=>guardRegistryWrite(inputs,metadata,target,race(fetch,()=>true,failure)),failure[2]);
+    }
+    if(url)for(const status of [200,503]){
+      const occupied=(path,options)=>path===url?new Response(null,{status}):fetch(path,options);
+      await assert.rejects(()=>guardRegistryWrite(inputs,metadata,target,occupied),/Registry version/);
+    }
+    r.release.id++;
+    await assert.rejects(()=>guardRegistryWrite(inputs,metadata,target,fetch),/release identity/);
+    assert.equal(r.writes.length,0);
+    assert.equal(m.writes,0);
+  }
 });

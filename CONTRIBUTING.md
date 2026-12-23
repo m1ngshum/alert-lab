@@ -15,7 +15,7 @@ Verify that `mcp/package.json` has `"name": "alert-evidence-review"` before runn
 Run the MCP checks from `mcp/`:
 
 ```sh
-npm ci --ignore-scripts
+npm ci --ignore-scripts --no-audit
 npm test
 npm run build
 npm run package
@@ -27,7 +27,7 @@ GitHub CI runs the nested MCP suite/build/package in the dedicated `mcp` job, re
 
 ## CI and dependency updates
 
-Run `npm audit --audit-level=high` at the root and again in the verified MCP package. Both jobs must pass. Only newer runs for the same pull request cancel earlier CI. Keep push CI for each main commit so the release guard can check its exact run and attempt.
+CI installs with `--no-audit` so each package has a separate, explicit audit. Run `npm audit --audit-level=high` at the root and again in the verified MCP package. Both jobs must pass. Only newer runs for the same pull request cancel earlier CI. Keep push CI for each main commit so the release guard can check its exact run and attempt.
 
 CI runs five file-based [OpenSSF Scorecard v5.7.0 checks](https://github.com/ossf/scorecard/blob/v5.7.0/docs/checks.md) on the checkout. The [release](https://github.com/ossf/scorecard/releases/tag/v5.7.0) fixes local execution error reporting and [security issues](https://github.com/ossf/scorecard/security/advisories). The Linux amd64 CLI uses the [upstream checksum](https://github.com/ossf/scorecard/releases/download/v5.7.0/scorecard_checksums.txt) in `tools.lock.json`. Tool failure fails CI. Individual scores are diagnostic. Local mode needs no token, publishes no results and cannot assess host settings such as branch protection.
 

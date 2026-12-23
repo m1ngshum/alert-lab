@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: {node-version: '26.15.0', package-manager-cache: false}
       - run: python3 scripts/bootstrap-npm.py
-      - run: npm ci
+      - run: npm ci --no-audit
       - run: npm test
       - run: python3 scripts/install-tools.py alertmanager amtool
       - run: node --test test/alertmanager-route.test.mjs
@@ -92,7 +92,7 @@ jobs:
           EOF
       - name: Install MCP dependencies
         working-directory: mcp
-        run: npm ci --ignore-scripts
+        run: npm ci --ignore-scripts --no-audit
       - name: Audit MCP dependencies
         working-directory: mcp
         run: npm audit --audit-level=high

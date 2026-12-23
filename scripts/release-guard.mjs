@@ -6,6 +6,7 @@ import {pathToFileURL} from 'node:url';
 const repo='m1ngshum/alert-lab';
 const api=`https://api.github.com/repos/${repo}`;
 const chart='charts/alert-lab';
+const chartRepo='m1ngshum/charts/alert-lab';
 const helm=(...args)=>execFileSync('helm',args,{encoding:'utf8'});
 function read(path) {
   if(!lstatSync(path).isFile())throw new Error(`Expected a regular file: ${path}`);
@@ -42,13 +43,28 @@ function client(env,fetchImpl) {
     if(response.status!==200)throw new Error(`Cannot read ${path}.`);
     return response.json();
   }
-  async function requireUnusedTag(tag) {
-    for(const path of [`releases/tags/${tag}`,`git/ref/tags/${tag}`]) {
-      const response=await request(`${api}/${path}`);
-      if(response.status!==404)throw new Error('Version already exists or its absence cannot be verified.');
+  async function requireCurrentRefs(tag) {
+    const main=await get('git/ref/heads/main');
+    if(main.ref!=='refs/heads/main'||main.object?.type!=='commit'||main.object.sha!==env.GITHUB_SHA)throw new Error('Release commit is no longer main.');
+    // The reserved draft may already exist. Check the Git ref independently.
+    if((await request(`${api}/git/ref/tags/${tag}`)).status!==404)throw new Error('Tag unavailable or absence cannot be verified.');
+  }
+  async function requireEmptyDraft(id,tag) {
+    const draft=await get(`releases/${id}`);
+    assertRelease(draft,tag,env.GITHUB_SHA,id,true);
+    if(draft.assets?.length!==0)throw new Error('Draft already contains assets.');
+  }
+  async function requireUnusedManifests(name,references) {
+    const tokenResponse=await request('https://ghcr.io/token?'+new URLSearchParams({service:'ghcr.io',scope:`repository:${name}:pull,push`}),{headers:{Authorization:'Basic '+Buffer.from(`${env.GITHUB_ACTOR}:${env.GH_TOKEN}`).toString('base64')}});
+    if(!tokenResponse.ok)throw new Error('Cannot verify registry version absence.');
+    const credentials=await tokenResponse.json();const token=credentials.token??credentials.access_token;
+    if(!token)throw new Error('Registry did not supply scoped access.');
+    for(const reference of references) {
+      const response=await request(`https://ghcr.io/v2/${name}/manifests/${reference}`,{method:'HEAD',headers:{Authorization:`Bearer ${token}`,Accept:'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'}});
+      if(response.status!==404)throw new Error('Registry version exists or its absence cannot be verified.');
     }
   }
-  return {headers,request,get,requireUnusedTag};
+  return {headers,request,get,requireCurrentRefs,requireUnusedManifests,requireEmptyDraft};
 }
 
 function assertRelease(release,tag,sha,id,draft) {
@@ -57,9 +73,8 @@ function assertRelease(release,tag,sha,id,draft) {
 }
 
 export async function reserveRelease(env,{version,tag},fetchImpl=fetch) {
-  const {headers,request,get,requireUnusedTag}=client(env,fetchImpl);
-  const main=await get('git/ref/heads/main');
-  if(main.ref!=='refs/heads/main'||main.object?.type!=='commit'||main.object.sha!==env.GITHUB_SHA)throw new Error('Release commit is no longer main.');
+  const {headers,request,get,requireCurrentRefs,requireUnusedManifests}=client(env,fetchImpl);
+  await requireCurrentRefs(tag);
   const filters=new URLSearchParams({event:'push',branch:'main',head_sha:env.GITHUB_SHA,per_page:'1'});
   const workflow=await get(`actions/workflows/ci.yml/runs?${filters}`);
   const run=workflow.workflow_runs?.[0];
@@ -79,36 +94,48 @@ export async function reserveRelease(env,{version,tag},fetchImpl=fetch) {
       throw new Error(`Missing successful ${name} in main CI run ${run.id}, attempt ${run.run_attempt}.`);
     }
   }
-  await requireUnusedTag(tag);
+  if((await request(`${api}/releases/tags/${tag}`)).status!==404)throw new Error('Version already exists or its absence cannot be verified.');
   // Drafts can lack a Git tag. Never forward the token to a pagination URL.
   for(let page=1;;page++) {
     const releases=await get(`releases?per_page=100&page=${page}`);
     if(!Array.isArray(releases)||releases.some(r=>!r.tag_name||r.tag_name===tag))throw new Error('Release version is already reserved or unavailable.');
     if(releases.length<100)break;
   }
-  for(const name of [repo,'m1ngshum/charts/alert-lab']) {
-    const tokenResponse=await request('https://ghcr.io/token?'+new URLSearchParams({service:'ghcr.io',scope:`repository:${name}:pull,push`}),{headers:{Authorization:'Basic '+Buffer.from(`${env.GITHUB_ACTOR}:${env.GH_TOKEN}`).toString('base64')}});
-    if(!tokenResponse.ok)throw new Error('Cannot verify registry version absence.');
-    const credentials=await tokenResponse.json();const token=credentials.token??credentials.access_token;
-    if(!token)throw new Error('Registry did not supply scoped access.');
-    for(const reference of name===repo?[version,version+'-amd64',version+'-arm64']:[version]) {
-      const response=await request(`https://ghcr.io/v2/${name}/manifests/${reference}`,{method:'HEAD',headers:{Authorization:`Bearer ${token}`,Accept:'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'}});
-      if(response.status!==404)throw new Error('Registry version exists or its absence cannot be verified.');
-    }
-  }
+  await requireUnusedManifests(repo,[version,version+'-amd64',version+'-arm64']);
+  await requireUnusedManifests(chartRepo,[version]);
+  await requireCurrentRefs(tag);
   const body={tag_name:tag,target_commitish:env.GITHUB_SHA,name:`Alert Lab ${tag}`,draft:true};
   const response=await request(`${api}/releases`,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(response.status!==201)throw new Error('Could not reserve the release version.');
   const release=await response.json();
   assertRelease(release,tag,env.GITHUB_SHA,release.id,true);
   if(release.assets?.length!==0)throw new Error('Expected a new empty draft.');
+  await requireCurrentRefs(tag);
   return release.id;
 }
 
-function publication(env,{version,tag,notes},file) {
+function reservationId(env,version) {
   const id=Number(env.RELEASE_ID);
-  if(!Number.isSafeInteger(id)||id<1||String(id)!==env.RELEASE_ID||env.VERSION!==version||
-    !/^sha256:[a-f0-9]{64}$/.test(env.IMAGE_DIGEST))throw new Error('Invalid publication inputs.');
+  if(!Number.isSafeInteger(id)||id<1||String(id)!==env.RELEASE_ID||env.VERSION!==version)throw new Error('Invalid reservation inputs.');
+  return id;
+}
+
+export async function guardRegistryWrite(env,{version,tag},target,fetchImpl=fetch) {
+  const {requireCurrentRefs,requireUnusedManifests,requireEmptyDraft}=client(env,fetchImpl);
+  const id=reservationId(env,version);
+  if(!['amd64','arm64','index','chart','attestation'].includes(target))throw new Error('Unknown registry target.');
+  // Provenance attaches to the index we just published, without a new version tag.
+  if(target!=='attestation'){
+    const reference=target==='amd64'||target==='arm64'?version+'-'+target:version;
+    await requireUnusedManifests(target==='chart'?chartRepo:repo,[reference]);
+  }
+  await requireEmptyDraft(id,tag);
+  await requireCurrentRefs(tag);
+}
+
+function publication(env,{version,tag,notes},file) {
+  const id=reservationId(env,version);
+  if(!/^sha256:[a-f0-9]{64}$/.test(env.IMAGE_DIGEST))throw new Error('Invalid publication inputs.');
   const body=[notes,`Image: \`ghcr.io/${repo}@${env.IMAGE_DIGEST}\``,`Chart: \`oci://ghcr.io/m1ngshum/charts/alert-lab\`, version \`${version}\`.`].join('\n\n');
   const names=[`alert-lab-${version}.tgz`,'chart-sbom.cdx.json'];
   for(const arch of ['amd64','arm64'])names.push(`image-sbom-${arch}.cdx.json`,`node-build-${arch}.json`,
@@ -127,19 +154,18 @@ function publication(env,{version,tag,notes},file) {
 }
 
 export async function publishRelease(env,metadata,fetchImpl=fetch,file=read) {
-  const {headers,request,get}=client(env,fetchImpl);
+  const {headers,request,get,requireCurrentRefs,requireEmptyDraft}=client(env,fetchImpl);
   const {id,assets,body,check}=publication(env,metadata,file);
   const path=`releases/${id}`;
-  const draft=await get(path);
-  assertRelease(draft,metadata.tag,env.GITHUB_SHA,id,true);
-  if(draft.assets?.length!==0)throw new Error('Draft already contains assets.');
+  await requireEmptyDraft(id,metadata.tag);
   for(const asset of assets) {
+    await requireCurrentRefs(metadata.tag);
     const url=`https://uploads.github.com/repos/${repo}/${path}/assets?name=${asset.name}`;
     const response=await request(url,{method:'POST',headers:{...headers,'Content-Type':'application/octet-stream'},body:asset.bytes});
     if(response.status!==201)throw new Error('Release asset upload failed.');
   }
   check(await get(path),true);
-  if((await request(`${api}/git/ref/tags/${metadata.tag}`)).status!==404)throw new Error('Tag unavailable before publication.');
+  await requireCurrentRefs(metadata.tag);
   const response=await request(`${api}/${path}`,{method:'PATCH',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({draft:false,body})});
   if(response.status!==200)throw new Error('Could not publish reserved release.');
 }
@@ -164,9 +190,10 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
         appendFileSync(process.env.GITHUB_OUTPUT,`version=${metadata.version}\nrelease_id=${id}\n`);
         break;
       }
+      case 'registry': await guardRegistryWrite(process.env,metadata,process.argv[3]);break;
       case 'publish': await publishRelease(process.env,metadata);break;
       case 'verify': await verifyRelease(process.env,metadata);break;
-      default: throw new Error('Expected check, reserve, publish or verify.');
+      default: throw new Error('Expected check, reserve, registry, publish or verify.');
     }
   } catch(error){console.error(error.message);process.exitCode=1;}
 }
