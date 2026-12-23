@@ -43,6 +43,13 @@
     }
   },
   "tools": {
+    "scorecard": {
+      "linux-amd64": {
+        "version": "v5.7.0",
+        "url": "https://github.com/ossf/scorecard/releases/download/v5.7.0/scorecard_5.7.0_linux_amd64.tar.gz",
+        "sha256": "3b08ec0a8681806c3e744ec9210742a502c7d66f06f25523b70f7128738235d3"
+      }
+    },
     "kind": {
       "linux-amd64": {
         "version": "v0.33.0",
