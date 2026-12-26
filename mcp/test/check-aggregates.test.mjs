@@ -90,15 +90,27 @@ function run(input, args = []) {
   return {exitCode: result.status, summary: JSON.parse(result.stdout)};
 }
 
+test('stdin CLI rejects a fractional count that rounds up to the HTTP threshold', () => {
+  assert.deepEqual(run('{"httpRequests15m":500,"http5xx15m":4.9999999999999999}'),
+    {exitCode: 2, summary: {type: 'mcp_aggregate_status', status: 'invalid_input'}});
+});
+
+test('stdin CLI rejects a nonzero count that rounds down to an observed zero', () => {
+  const input = JSON.stringify(complete).replace('"workerErrors":0', '"workerErrors":1e-999');
+  assert.deepEqual(run(input), {exitCode: 2, summary: {type: 'mcp_aggregate_status', status: 'invalid_input'}});
+});
+
 test('stdin CLI obeys the byte bound and emits one redacted result with the documented exit code', () => {
   assert.deepEqual(run(JSON.stringify(complete)), evaluateAggregates(complete));
   assert.deepEqual(run('{"workerErrors":1}'), evaluateAggregates({workerErrors: 1}));
+  assert.deepEqual(run('{"accountWorkerRequestsUtcDay":9007199254740991,"workerCpuP99Us":6999.5}'),
+    evaluateAggregates({accountWorkerRequestsUtcDay: Number.MAX_SAFE_INTEGER, workerCpuP99Us: 6999.5}));
   assert.deepEqual(run('{}' + ' '.repeat(4094)), evaluateAggregates({}));
   for (const input of [
     '', '{} {}', '{SYNTHETIC_SENTINEL}', '{"SYNTHETIC_SENTINEL":1}', '{"workerErrors":"SYNTHETIC_SENTINEL"}',
     '{"workerErrors":1,"workerErrors":0}', '{"workerErrors":"SYNTHETIC_SENTINEL","workerErrors":0}',
     '{"__proto__":{"SYNTHETIC_SENTINEL":true}}', '{"workerErrors":1e999}',
-    '{"workerErrors":-1e-999}', '{}' + ' '.repeat(4095),
+    '{"workerErrors":-1e-999}', '{"workerErrors":5.0}', '{"workerErrors":5e0}', '{}' + ' '.repeat(4095),
     '{}' + ' '.repeat(4090) + 'SYNTHETIC_SENTINEL', Buffer.from([0xff]),
   ]) assert.deepEqual(run(input), {exitCode: 2, summary: {type: 'mcp_aggregate_status', status: 'invalid_input'}});
   assert.deepEqual(run('{}', ['SYNTHETIC_SENTINEL']),

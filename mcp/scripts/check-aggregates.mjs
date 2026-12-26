@@ -85,7 +85,11 @@ async function readStdin() {
     chunks.push(chunk);
   }
   const json = new TextDecoder('utf-8', {fatal: true}).decode(Buffer.concat(chunks, bytes));
-  const input = JSON.parse(json);
+  const input = JSON.parse(json, (key, value, context) => {
+    // Keep invalid counts present so validation cannot treat them as missing.
+    if (fields[key] === count && !/^[0-9]+$/.test(context.source)) return null;
+    return value;
+  });
   const result = evaluateAggregates(input);
   // Each allowed scalar field contributes one colon. Extra colons reveal overwritten keys.
   if (result.exitCode !== 2 && (json.match(/:/g) ?? []).length !== Object.keys(input).length) return invalidInput();
