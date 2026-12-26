@@ -166,6 +166,31 @@ Keep `observability` disabled (`enabled: false`, `logs.enabled: false`, `invocat
 | Quota (Workers Free) | Account-wide Worker request count vs `100,000` requests/day cap (`00:00 UTC` reset; exhaustion returns Cloudflare Error `1027`) | Warn at `>= 50,000` account Worker requests/day (`50%`); critical / abuse triage at `>= 80,000` requests/day (`80%`) or any Error `1027`. Static assets with `run_worker_first: false` are free and unlimited. |
 | `429` rate limits | Synthetic `failureCode: "rate_limited"` (`httpStatus: 429`), dashboard Workers **Metrics** (`Responses by status code` filtered to `httpResponseStatus = 429`), GraphQL `httpRequestsAdaptiveGroups` (`edgeResponseStatus: 429`, `requestSource: "eyeball"`) | Any `429` on the serialized synthetic runner (schedule overlap or shared-NAT contention), or `429` responses `>= 10%` of `/mcp` requests (with `>= 30` in `15` min). |
 
+#### Offline aggregate check
+
+From `mcp/`, run the one-shot CLI with a single UTF-8 JSON object on stdin (at most 4 KiB, including whitespace). This synthetic example reports a CPU warning and two HTTP threshold findings with exit code `1`.
+
+```sh
+npm run --silent check:aggregates <<'JSON'
+{
+  "workerInvocations": 260, "workerErrors": 0, "workerOutcomeErrors": 0,
+  "workerCpuP99Us": 7000, "cpuLimitErrors": 0, "workerMemoryP99MiB": 95,
+  "workerLatencyP99Ms15m": 999,
+  "accountWorkerRequestsUtcDay": 49999, "accountQuotaErrorsUtcDay": 0,
+  "httpRequests15m": 500, "http5xx15m": 5,
+  "mcpRequests15m": 300, "mcp429s15m": 30
+}
+JSON
+```
+
+- **Worker aggregates:** use the same Worker and observation interval for `workerInvocations`, `workerErrors` (`sum.requests` and `sum.errors`), `workerOutcomeErrors` (the four dashboard error outcomes in the table), and `cpuLimitErrors` (Error `1102` or exceeded CPU limit events). Each error count can overlap with the others and must individually fit within `workerInvocations` when supplied. Supply `workerCpuP99Us` in microseconds, `workerMemoryP99MiB` in MiB, and `workerLatencyP99Ms15m` as wall time or request duration P99 in milliseconds over 15 minutes. Set `sustainedZeroTraffic: true` only with a reliable `workerInvocations: 0` and independent confirmation of an unexpected sustained drop during an active synthetic schedule. A zero on its own leaves traffic inconclusive.
+- **Account quota:** `accountWorkerRequestsUtcDay` is the total across the Workers Free account since `00:00 UTC`. `accountQuotaErrorsUtcDay` counts Error `1027` in that UTC day. Supply these independently since quota rejections may occur before invocation.
+- **HTTP:** `httpRequests15m` is the total for the monitored HTTP scope and `http5xx15m` is its 5xx subset. `mcpRequests15m` is the total for `/mcp` and `mcp429s15m` is its 429 subset. Within each pair use the same 15-minute window, source and filters (including `requestSource: "eyeball"` for zone HTTP analytics), with the status filter applied only to the numerator. A missing counter or zero denominator leaves that ratio inconclusive.
+
+All fields are optional. Write counts as unsigned JSON integers using decimal digits only, up to `Number.MAX_SAFE_INTEGER`. For example, write `5` for a count of five. P99 measurements accept fractional values and must be nonnegative finite numbers up to `Number.MAX_SAFE_INTEGER`. Use `0` for an observed zero. Omit unavailable, delayed, partial or sampled measurements when they cannot support a threshold decision. Verify source coverage, units and filters before using the result. Synthetic probe timing, failures and follow-up remain in the synthetic monitor. The aggregate check runs in memory and reads no provider data itself.
+
+The CLI prints one `mcp_aggregate_status` JSON line with fixed signal names and outcomes. Exit `0` means all signals were evaluated and are `below_threshold`. Exit `1` means at least one signal reached `threshold_met`, `warning` or `critical`. Review any other `insufficient_data` signals independently. Exit `2` means `invalid_input` (including malformed, oversized, unknown, duplicate or inconsistent fields), and exit `3` means `insufficient_data` with no demonstrated threshold breach. Use the results for operator triage alongside provider coverage and the separate synthetic check. Output contains no input values or raw errors.
+
 ### Incident ownership and response
 
 - **Incident owner:** `m1ngshum` owns alert review, triage, rollback decisions and emergency-stop actions. No automated paging rotation, alert silencing or automatic remediation is used.
