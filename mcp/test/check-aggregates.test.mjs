@@ -90,6 +90,29 @@ function run(input, args = []) {
   return {exitCode: result.status, summary: JSON.parse(result.stdout)};
 }
 
+for (const field of ['workerErrors', 'workerOutcomeErrors', 'cpuLimitErrors']) {
+  test(`stdin CLI rejects ${field} above supplied invocations`, () => {
+    for (const workerInvocations of [0, 1]) {
+      const input = {workerInvocations, sustainedZeroTraffic: workerInvocations === 0, [field]: workerInvocations + 1};
+      assert.deepEqual(run(JSON.stringify(input)),
+        {exitCode: 2, summary: {type: 'mcp_aggregate_status', status: 'invalid_input'}});
+    }
+    assert.equal(run(JSON.stringify({[field]: 1})).exitCode, 1);
+  });
+}
+
+test('stdin CLI accepts overlapping Worker error counts, observed zeros and independent account quota errors', () => {
+  const counts = {workerInvocations: 1, workerErrors: 1, workerOutcomeErrors: 1, cpuLimitErrors: 1};
+  assert.equal(run(JSON.stringify(counts)).exitCode, 1);
+  const zero = run('{"workerInvocations":0,"workerErrors":0,"workerOutcomeErrors":0,"cpuLimitErrors":0}');
+  assert.equal(zero.exitCode, 3);
+  assert.equal(zero.summary.signals.worker_error_outcomes, 'below_threshold');
+  assert.equal(zero.summary.signals.cpu_limit_errors, 'below_threshold');
+  const quota = run('{"workerInvocations":0,"accountQuotaErrorsUtcDay":1}');
+  assert.equal(quota.exitCode, 1);
+  assert.equal(quota.summary.signals.account_quota_errors, 'critical');
+});
+
 test('stdin CLI rejects a fractional count that rounds up to the HTTP threshold', () => {
   assert.deepEqual(run('{"httpRequests15m":500,"http5xx15m":4.9999999999999999}'),
     {exitCode: 2, summary: {type: 'mcp_aggregate_status', status: 'invalid_input'}});

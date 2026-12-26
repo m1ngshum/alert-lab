@@ -49,7 +49,8 @@ export function evaluateAggregates(input) {
     httpRequests15m, http5xx15m, mcpRequests15m, mcp429s15m,
   } = input;
 
-  if (workerErrors > workerInvocations || http5xx15m > httpRequests15m || mcp429s15m > mcpRequests15m ||
+  if (workerErrors > workerInvocations || workerOutcomeErrors > workerInvocations || cpuLimitErrors > workerInvocations ||
+      http5xx15m > httpRequests15m || mcp429s15m > mcpRequests15m ||
       (sustainedZeroTraffic && workerInvocations > 0)) return invalidInput();
 
   let traffic = insufficient;
