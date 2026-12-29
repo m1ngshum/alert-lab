@@ -7,8 +7,31 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 export function parseSuite(text) {
   if (new TextEncoder().encode(text).length > maxBytes) throw new Error('Replay file exceeds 1 MiB.');
   const suite = JSON.parse(text);
+  checkUniqueNames(text);
   validateSuite(suite);
   return suite;
+}
+
+function checkUniqueNames(text) {
+  // In valid JSON each colon outside a string follows a member name.
+  const objects = [];
+  let start, end;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '{') objects.push(new Set());
+    else if (text[i] === '}') objects.pop();
+    else if (text[i] === '"') {
+      start = i;
+      while (++i < text.length && text[i] !== '"') {
+        if (text[i] === '\\') i++;
+      }
+      end = i + 1;
+    } else if (text[i] === ':') {
+      const name = JSON.parse(text.slice(start, end));
+      const names = objects.at(-1);
+      if (names.has(name)) throw new Error('Duplicate replay field name.');
+      names.add(name);
+    }
+  }
 }
 
 export function validateSuite(suite) {

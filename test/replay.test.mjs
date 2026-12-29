@@ -4,7 +4,7 @@ import {constants,readFileSync,mkdtempSync,writeFileSync,symlinkSync,rmSync} fro
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {parseSuite,replay,markdown} from '../web/replay.js';
+import {parseSuite,replay,markdown,maxBytes} from '../web/replay.js';
 import {presets} from '../web/policy.js';
 const example=readFileSync(new URL('../web/examples.json',import.meta.url),'utf8');
 test('bundled ordered scenarios are deterministic and pass',()=>{
@@ -20,6 +20,20 @@ test('reject malformed suites before evaluating',()=>{
   const step={evidence:{rechecks:0}};
   assert.throws(()=>replay({schemaVersion:1,cases:[{id:'x',steps:Array(1001).fill(step)}]}));
   assert.throws(()=>replay({schemaVersion:1,cases:[{id:'x',steps:[{evidence:{}}]}]}));
+});
+test('replay names are local to each object and compared exactly after decoding',()=>{
+  const evidence={rechecks:0,'é':1,'e\u0301':2,'Rechecks':3,'a"\\':'},"rechecks":0,{"a":"\\'};
+  const suite={schemaVersion:1,cases:[{id:'x',steps:Array(1000).fill({evidence})}]};
+  const text=JSON.stringify(suite);
+  assert.deepEqual(parseSuite(text),suite);
+  const full=text+' '.repeat(maxBytes-Buffer.byteLength(text));
+  assert.equal(parseSuite(full).cases[0].steps.length,1000);
+  assert.throws(()=>parseSuite(full+' '),/1 MiB/);
+  assert.throws(()=>parseSuite(text.replace('"rechecks"', '"😀":1,"\\ud83d\\ude00":1,"rechecks"')),/Duplicate/);
+  assert.throws(()=>parseSuite('{"x":1,"x":2,}'),SyntaxError);
+  assert.throws(()=>parseSuite('{"x":[{"x":1}],"x" \n:2}'),/Duplicate/);
+  assert.throws(()=>parseSuite(example.replace('"client"','"rejected"')),/Case IDs must be unique/);
+  assert.throws(()=>parseSuite('['.repeat(20000)+'{"x":1,"x":2}'+']'.repeat(20000)),/Duplicate/);
 });
 test('CLI formats and exit codes',()=>{
   const dir=mkdtempSync(join(tmpdir(),'alert-replay-'));
@@ -37,8 +51,22 @@ test('CLI formats and exit codes',()=>{
     malformed[malformed.indexOf('é')+1]=0x20;
     writeFileSync(file,malformed);
     r=run(file);assert.equal(r.status,2);assert.match(r.stderr,/UTF-8/i);assert.equal(r.stdout,'');
-    writeFileSync(file,'\uFEFF'+unicode);
+    const bom='\uFEFF'+unicode;
+    const full=bom+' '.repeat(maxBytes-Buffer.byteLength(bom));
+    writeFileSync(file,full);
     r=run(file);assert.equal(r.status,0,r.stderr);assert.equal(JSON.parse(r.stdout).cases[0].id,'café');
+    writeFileSync(file,full+' ');assert.equal(run(file).status,2);
+    for(const [key,alias,value] of [
+      ['schemaVersion','\\u0073chemaVersion',1],
+      ['expectedKind','expected\\u004bind','"page"'],
+      ['rechecks','recheck\\u0073',0]
+    ]){
+      for(const name of [key,alias]){
+        writeFileSync(file,example.replace('"'+key+'"','"'+name+'":'+value+',"'+key+'"'));
+        r=run(file);assert.equal(r.status,2,name);assert.equal(r.stdout,'');
+        assert.equal(r.stderr.trim(),'Duplicate replay field name.');
+      }
+    }
   } finally {rmSync(dir,{recursive:true,force:true});}
 });
 
