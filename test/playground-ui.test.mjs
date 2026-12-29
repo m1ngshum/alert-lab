@@ -66,22 +66,36 @@ test('clearing on the first or second recheck preserves the recorded and exporte
   await ui.verify('review',2);
 });
 
-test('replay file import rejects malformed UTF-8 and clears the previous report',async()=>{
+test('invalid replay imports clear the previous report and disable downloads',async()=>{
   const ui=playground(), input=ui.element('replay-file');
-  const suite=JSON.stringify({schemaVersion:1,cases:[{id:'café',steps:[{evidence:presets[0].data}]}]});
+  const suite=JSON.stringify({schemaVersion:1,cases:[{id:'café',steps:[{evidence:presets[0].data,expectedKind:'observe'}]}]});
   const importFile=async bytes=>{
     input.files=[new Blob([bytes])];
     input.dispatchEvent(new Event('change'));
     await new Promise(resolve=>setImmediate(resolve));
   };
-  await importFile('\uFEFF'+suite);
-  assert.equal(ui.element('replay-results').children[0].children[0].textContent,'café');
-  assert.equal(ui.element('replay-json').disabled,false);
+  const rejected=async (bytes,message)=>{
+    await importFile('\uFEFF'+suite);
+    assert.equal(ui.element('replay-results').children[0].children[0].textContent,'café');
+    assert.equal(ui.element('replay-json').disabled,false);
+    assert.equal(ui.element('replay-markdown').disabled,false);
+    await importFile(bytes);
+    assert.match(ui.element('replay-status').textContent,message);
+    assert.equal(ui.element('replay-results').children.length,0);
+    assert.equal(ui.element('replay-json').disabled,true);
+    assert.equal(ui.element('replay-markdown').disabled,true);
+  };
   const malformed=Buffer.from(suite);
   malformed[malformed.indexOf('é')+1]=0x20;
-  await importFile(malformed);
-  assert.match(ui.element('replay-status').textContent,/UTF-8/);
-  assert.equal(ui.element('replay-results').children.length,0);
-  assert.equal(ui.element('replay-json').disabled,true);
-  assert.equal(ui.element('replay-markdown').disabled,true);
+  await rejected(malformed,/UTF-8/);
+  await rejected(suite+' '.repeat(maxBytes-Buffer.byteLength(suite)+1),/1 MiB/);
+  for(const [key,escaped] of [
+    ['schemaVersion','schema\\u0056ersion'],
+    ['expectedKind','\\u0065xpectedKind'],
+    ['rechecks','\\u0072echecks']
+  ]){
+    for(const name of [key,escaped]){
+      await rejected(suite.replace('"'+key+'"','"'+name+'":null,"'+key+'"'),/^Cannot replay: Duplicate replay field name\.$/);
+    }
+  }
 });
