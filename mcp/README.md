@@ -17,6 +17,18 @@ npm run package
 
 The build receipt includes the base Git revision, a digest of the actual source and dependency lockfile, and the built policy version. The archive has an explicit six-file allowlist and excludes service code, receipts, dependencies and credentials. The source manifest targets the deployed production endpoint; its directory package remains an unsubmitted draft by owner choice. Packaging regenerates review cases but does not verify current endpoint health or portal state.
 
+### Offline CPU benchmark
+
+From `mcp/`, use the pinned toolchain and installed dependencies from Local checks.
+
+```sh
+node scripts/benchmark-cpu.mjs
+```
+
+The benchmark runs synthetic requests directly through the Worker with an in-memory limiter and the legacy MCP transport. It fully consumes each response and checks it against a verified reply. It measures ping, representative replay and comparison, a compact 100-step replay and a 100-step combined comparison. Each case is warmed up before repeated serial batches. The JSON output includes runtime versions, request and response sizes, response fingerprints, and the batch samples and median in microseconds of process CPU per completed request.
+
+Use the same harness, toolchain and host on each revision. Compare response fingerprints before comparing timings. Request construction and reply assertions sit outside the timed intervals. The samples include Worker execution, response consumption, garbage collection and other process activity. They characterize this local Node process. Workerd, network latency and provider CPU limits require separate evidence.
+
 ## Deployment
 
 `cloudflare.config.ts` isolates staging and production Workers/domains. It disables application observability, uses the Free plan's platform limits, and binds a 30-request/60-second limiter per client IP per Cloudflare location. The Free API rejects custom limits metadata, so none is submitted; the application implements no outward requests. Cloudflare rate limits are approximate, not a strict global spend cap. There is no account-plan upgrade in the deployment workflow. Verify the actual Workers billing plan first.
